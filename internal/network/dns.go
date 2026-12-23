@@ -188,8 +188,9 @@ func (s *DNSServer) answer(query []byte, network string) []byte {
 	if len(known.Addresses) > 0 {
 		return addressReply(header, question, known.Addresses)
 	}
-	if forwardErr != nil || lookupErr != nil {
-		// "No such name" would be remembered after the gateway is back.
+	if forwardErr != nil || lookupErr != nil && dnsNameUnknown(reply) {
+		// "No such name" would be remembered after the gateway is back. A name
+		// the public DNS knows without records of this type is a usual answer.
 		return dnsReply(header, &question, dnsmessage.RCodeServerFailure, nil)
 	}
 	return reply
@@ -239,6 +240,10 @@ func dnsReply(query dnsmessage.Header, question *dnsmessage.Question, code dnsme
 
 func dnsHasAnswers(reply []byte) bool {
 	return len(reply) >= 12 && reply[3]&0x0f == 0 && binary.BigEndian.Uint16(reply[6:]) > 0
+}
+
+func dnsNameUnknown(reply []byte) bool {
+	return len(reply) >= 12 && dnsmessage.RCode(reply[3]&0x0f) == dnsmessage.RCodeNameError
 }
 
 // forward returns the reply of the first upstream server that gives one.

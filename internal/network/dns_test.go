@@ -41,7 +41,7 @@ func startDNS(t *testing.T) (address string) {
 				return
 			}
 			reply := upstream.answer(slices.Clone(buf[:n]), "udp")
-			if !dnsHasAnswers(reply) {
+			if !dnsHasAnswers(reply) && dnsmessage.RCode(reply[3]&0x0f) != dnsmessage.RCodeSuccess {
 				reply[3] = reply[3]&0xf0 | byte(dnsmessage.RCodeNameError)
 			}
 			_, _ = nx.WriteTo(reply, client)
@@ -105,6 +105,8 @@ func TestDNSServer(t *testing.T) {
 		{"udp", "missing.example.com", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{"udp", "offline.example.com", dnsmessage.TypeA, dnsmessage.RCodeServerFailure, ""},
 		{"udp", "public.example.com", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "203.0.113.9"},
+		{"udp", "public.example.com", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, ""},
+		{"udp", "offline.example.com", dnsmessage.TypeAAAA, dnsmessage.RCodeServerFailure, ""},
 		{"udp", "missing.example.com", dnsmessage.TypeTXT, dnsmessage.RCodeNameError, ""},
 	} {
 		reply := queryDNS(t, test.network, server, test.host, test.kind)
