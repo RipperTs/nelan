@@ -32,12 +32,14 @@
 - **`internal/platform`**：
   - macOS 的 TUN 特权操作只能经 `tunhelper_darwin.go` 的 root 助手执行：`AuthorizeTUN` 首次弹出系统密码框，将 nelan 自身复制到 `/Library/PrivilegedHelperTools` 并注册 launchd 按需任务，之后经 Unix socket 收发请求并传回 utun 描述符。主程序不得以 root 运行，助手不得新增通用命令执行能力，且 `main` 必须最先调用 `RunTUNHelper`。以 root 运行程序文件前必须先复制到仅 root 可写的目录并校验 SHA-256；助手文件与套接字按用户 ID 区分；`helperMaxAddresses` 限制可接管的地址总量，不得放宽到能覆盖全部 IPv4；关闭 TUN 不得请求授权。
   - 已安装的助手不随应用更新；改动助手的请求格式或行为时必须递增 `tunHelperVersion`（用户会再输入一次密码）。
+  - 内网域名接管（`Names`，仅 macOS）：`/etc/resolver` 只能由助手写入，域名必须等于 `routing.InternalZone` 的结果，DNS 只能指向 `127.0.0.1` 的非特权端口；文件以 `resolverMark` 标识归属，不得覆盖或删除不带本用户标识的文件；助手在连接断开时必须清除自己写入的文件。系统代理忽略列表的条目须先写入 `internal-names.json` 再修改，还原时只删除日志中记录的条目。
   - 真机验证 macOS TUN 全流程：先在 nelan 中启用一次 TUN 以安装助手，再运行 `NELAN_TEST_TUN=1 go test -count=1 -run TestInstalledHelper -v ./internal/tun`。
   - 修改系统代理或路由前必须先写入预写式恢复日志（`system-proxy.json`、`tun-routes.json`），以便正常关闭或崩溃重启后自动还原。
   - 严格非破坏性：发现第三方代理、PAC 脚本或冲突路由时直接拒绝接管并保留原设置。
 - **`internal/network` 与 `internal/app`**：
   - SOCKS5（`ListenSOCKS`）仅允许回环地址绑定，且通过注入的 `Dial` 回调建连；必须保留原始域名不提前解析，以确保 `routing` 域名匹配生效。
   - `ProxyMode` 与 `TunMode` 通过 `app.LinkModes` 强制互斥；`SOCKSManager` 独立于二者运行。
+  - 域名匹配失败时由 `Service.LookupInternal` 用接入点 DNS 解析后再按 IP 匹配，仅限 `InternalZones` 内的域名，避免把无关域名泄露给内网 DNS；接入点网关自身的域名必须排除，否则隧道断开后无法重连。
 - **`internal/store`**：
   - `Save` 必须使用同目录临时文件 + `Sync` + `Rename` 原子写入。
   - 密码与会话凭据统一存入 `mygo.Secrets`，严禁写入 `config.json`；超过 `mygo.MaxSecretSize`（2560B）的值由 `SecretStore` 使用保存在 `mygo.Secrets` 中的主密钥以 AES-256-GCM 加密写入 `<appDir>/secrets`，仍严禁写入 `config.json`。
