@@ -4212,3 +4212,15 @@ func TestTrayIconIsTemplateOnlyOnMacOS(t *testing.T) {
 		}
 	}
 }
+
+func TestDockHidesWithWindowOnlyWhenTrayExists(t *testing.T) {
+	if !hidesDockWithWindow("darwin", true) {
+		t.Error("macOS should hide the Dock icon while the menu bar icon is shown")
+	}
+	if hidesDockWithWindow("darwin", false) {
+		t.Error("without a menu bar icon the Dock icon must stay")
+	}
+	if hidesDockWithWindow("windows", true) {
+		t.Error("only macOS has a Dock icon")
+	}
+}

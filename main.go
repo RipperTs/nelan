@@ -175,6 +175,9 @@ func runMain() bool {
 		if win == nil {
 			return
 		}
+		if mygo.App.ActivationPolicy() == mygo.ActivationPolicyAccessory {
+			mygo.App.Dock.Show()
+		}
 		win.Show()
 		win.Restore()
 		win.Focus()
@@ -228,6 +231,9 @@ func runMain() bool {
 			if !quitting.Load() {
 				e.PreventDefault()
 				win.Hide()
+				if hidesDockWithWindow(runtime.GOOS, tray != nil) {
+					mygo.App.Dock.Hide()
+				}
 			}
 		})
 
@@ -389,6 +395,12 @@ func countOnlineProfiles(st app.State) int {
 		}
 	}
 	return n
+}
+
+// hidesDockWithWindow reports whether closing the window also removes the Dock
+// icon. Without a menu bar icon the Dock is the only way back to the window.
+func hidesDockWithWindow(goos string, hasTray bool) bool {
+	return goos == "darwin" && hasTray
 }
 
 // trayIconFor returns the tray icon for goos and whether the system tints it:
