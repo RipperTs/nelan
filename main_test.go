@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"nelan/internal/app"
+	"nelan/internal/assets"
 	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
@@ -4199,4 +4200,15 @@ func TestEditProfileModalDeleteButtonOutlineAndDisabledWhenActive(t *testing.T) 
 	}
 
 	assertCleanUI(t, tt)
+}
+
+func TestTrayIconIsTemplateOnlyOnMacOS(t *testing.T) {
+	if icon, template := trayIconFor("darwin"); !template || !bytes.Equal(icon, assets.TrayTemplatePNG) {
+		t.Error("macOS should show the monochrome template icon")
+	}
+	for _, goos := range []string{"windows", "linux"} {
+		if icon, template := trayIconFor(goos); template || !bytes.Equal(icon, assets.TrayIconPNG) {
+			t.Errorf("%s should show the color icon", goos)
+		}
+	}
 }

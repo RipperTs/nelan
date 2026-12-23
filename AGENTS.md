@@ -55,4 +55,6 @@
   - 自定义标题栏在 `main.go` 使用 `mygo.TitleBarHiddenInset`（Windows 设 `TitleBarHeight: 32`，macOS 设 `TrafficLightPosition: &mygo.Point{X: 14, Y: 10}`），布局配合 `c.TitleBar()` 响应式安全区与 `.DragWindow()`。
 - **UI 测试与图标资源**：
   - `ui.NewTester` 测试须使用 `assertCleanUI` / `assertCleanReactiveGraph` 断言 `Untracked()`、`StaticEffects()`、`OwnedWrites()` 均为空，并用 `tt.Advance(...)` 推进时钟而非 `time.Sleep`。
-  - 系统图标（`resources/icon.png` 与 `internal/assets/*.png`）须为带透明圆角（四角 `alpha == 0`、中心 `alpha == 0xffff`）的 32-bit RGBA PNG，且 `assets.AppIconPNG` 必须与 `resources/icon.png` 字节完全一致；macOS 运行时额外通过 `mygo.App.Dock.SetIcon(assets.AppIconPNG)` 设置 Dock 图标。
+  - 系统图标（`resources/icon.png` 与 `internal/assets/*.png`）须为四角透明（`alpha == 0`）、中心不透明（`alpha == 0xffff`）的 32-bit RGBA PNG。
+  - `resources/icon.png` 为铺满画布的版本，供 Windows / Linux 使用；macOS 由 `mygo.json` 的 `macos.icon` 指定 `packaging/macos/AppIcon.icns`，主体须为 1024 画布中居中的 824×824（四周各留白 100），修改图标时两者须同步更新。严禁在 macOS 运行时调用 `mygo.App.Dock.SetIcon` 传入铺满的 PNG，否则 Dock 图标会比其他应用大。
+  - macOS 菜单栏图标使用 `assets.TrayTemplatePNG`（36×36 黑色透明底，`IconIsTemplate: true`，由系统着色）；Windows / Linux 使用彩色 `assets.TrayIconPNG`。

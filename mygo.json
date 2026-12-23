@@ -4,6 +4,9 @@
   "version": "0.3.0",
   "license": "AGPL-3.0-only",
   "out": "build",
+  "macos": {
+    "icon": "packaging/macos/AppIcon.icns"
+  },
   "updates": {
     "publicKey": "vxaiQ4wjtbWbYwhJlYNI2A0ZKx8Z+bX085fhVaNe7aw=",
     "publicKeys": {

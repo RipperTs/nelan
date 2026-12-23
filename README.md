@@ -128,7 +128,8 @@ go test -tags e2e -v .
 .
 ├── main.go                 # 进程入口、窗口配置、托盘与生命周期接线
 ├── mygo.json               # MyGo 应用元数据、许可证与签名更新配置
-├── resources/icon.png      # 应用打包图标（32-bit RGBA 圆角 PNG）
+├── resources/icon.png      # Windows / Linux 应用图标（32-bit RGBA 圆角 PNG）
+├── packaging/macos/        # macOS 应用图标（带标准留白的 .icns）
 ├── internal/
 │   ├── app/                # 核心服务、多接入点会话、路由诊断、网络模式与日志存储
 │   ├── assets/             # 内嵌图标与字标资源

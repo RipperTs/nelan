@@ -2,6 +2,7 @@ package assets
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
@@ -12,16 +13,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestEmbeddedPNGs(t *testing.T) {
+func TestIconPNGs(t *testing.T) {
+	appIcon, err := os.ReadFile(filepath.Join("..", "..", "resources", "icon.png"))
+	if err != nil {
+		t.Fatalf("read resources/icon.png: %v", err)
+	}
 	cases := []struct {
 		name string
 		data []byte
 		w, h int
 	}{
-		{"AppIconPNG", AppIconPNG, 1024, 1024},
+		{"resources/icon.png", appIcon, 1024, 1024},
 		{"LogoPNG", LogoPNG, 128, 128},
 		{"WindowIconPNG", WindowIconPNG, 64, 64},
 		{"TrayIconPNG", TrayIconPNG, 32, 32},
+		{"TrayTemplatePNG", TrayTemplatePNG, 36, 36},
 	}
 
 	for _, tc := range cases {
@@ -55,14 +61,67 @@ func TestEmbeddedPNGs(t *testing.T) {
 	}
 }
 
-func TestAppIconMatchesResourceFile(t *testing.T) {
-	diskBytes, err := os.ReadFile(filepath.Join("..", "..", "resources", "icon.png"))
+// TestTrayTemplateIsMonochrome keeps color out of the menu bar icon: macOS
+// tints a template image from its alpha alone.
+func TestTrayTemplateIsMonochrome(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(TrayTemplatePNG))
 	if err != nil {
-		t.Fatalf("read resources/icon.png: %v", err)
+		t.Fatal(err)
 	}
-	if !bytes.Equal(AppIconPNG, diskBytes) {
-		t.Fatal("AppIconPNG differs from resources/icon.png")
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if r, g, bl, _ := img.At(x, y).RGBA(); r|g|bl != 0 {
+				t.Fatalf("pixel (%d,%d) is not black", x, y)
+			}
+		}
 	}
+}
+
+// TestMacOSIconHasStandardMargin checks that the .icns body fills 824 of 1024
+// pixels, as other macOS icons do; a full-bleed one looks oversized in the Dock.
+func TestMacOSIconHasStandardMargin(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "packaging", "macos", "AppIcon.icns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(icnsEntry(t, data, "ic10")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := img.Bounds(), image.Rect(0, 0, 1024, 1024); got != want {
+		t.Fatalf("bounds = %v, want %v", got, want)
+	}
+	var body image.Rectangle
+	for y := range 1024 {
+		for x := range 1024 {
+			if _, _, _, a := img.At(x, y).RGBA(); a > 0x7fff {
+				body = body.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	if want := image.Rect(100, 100, 924, 924); body != want {
+		t.Fatalf("icon body = %v, want %v", body, want)
+	}
+}
+
+func icnsEntry(t *testing.T, data []byte, kind string) []byte {
+	t.Helper()
+	if len(data) < 8 || string(data[:4]) != "icns" {
+		t.Fatal("not an .icns file")
+	}
+	for rest := data[8:]; len(rest) >= 8; {
+		n := int(binary.BigEndian.Uint32(rest[4:8]))
+		if n < 8 || n > len(rest) {
+			t.Fatalf("invalid .icns entry length %d", n)
+		}
+		if string(rest[:4]) == kind {
+			return rest[8:n]
+		}
+		rest = rest[n:]
+	}
+	t.Fatalf(".icns has no %s entry", kind)
+	return nil
 }
 
 func TestEmbeddedSVGs(t *testing.T) {

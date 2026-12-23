@@ -224,11 +224,6 @@ func runMain() bool {
 		if err := win.SetIcon(assets.WindowIconPNG); err != nil {
 			logger.Printf("设置窗口图标失败：%v", err)
 		}
-		if runtime.GOOS == "darwin" {
-			if err := mygo.App.Dock.SetIcon(assets.AppIconPNG); err != nil {
-				logger.Printf("设置 Dock 图标失败：%v", err)
-			}
-		}
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if !quitting.Load() {
 				e.PreventDefault()
@@ -237,10 +232,12 @@ func runMain() bool {
 		})
 
 		initialTip := trayToolTipText(service.State())
+		trayIcon, trayIsTemplate := trayIconFor(runtime.GOOS)
 		t, err := mygo.NewTray(mygo.TrayOptions{
-			ID:      "nelan-tray",
-			Icon:    assets.TrayIconPNG,
-			ToolTip: initialTip,
+			ID:             "nelan-tray",
+			Icon:           trayIcon,
+			IconIsTemplate: trayIsTemplate,
+			ToolTip:        initialTip,
 		})
 		if err != nil {
 			logger.Printf("创建系统托盘失败：%v", err)
@@ -392,6 +389,15 @@ func countOnlineProfiles(st app.State) int {
 		}
 	}
 	return n
+}
+
+// trayIconFor returns the tray icon for goos and whether the system tints it:
+// macOS menu bar icons are monochrome templates, other systems show the color icon.
+func trayIconFor(goos string) (icon []byte, template bool) {
+	if goos == "darwin" {
+		return assets.TrayTemplatePNG, true
+	}
+	return assets.TrayIconPNG, false
 }
 
 func trayToolTipText(st app.State) string {
