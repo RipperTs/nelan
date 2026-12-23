@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/bits"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ const (
 type OverrideProfile struct {
 	ID        string
 	Name      string
+	Gateway   string // URL; kept off nelan by WholeZones
 	Online    bool
 	Resources []Resource
 	Disabled  map[string]bool
@@ -83,6 +85,7 @@ type overrideGroup struct {
 func GenerateOverride(profiles []OverrideProfile, opts OverrideOptions) OverrideResult {
 	opts = normalizeOverrideOptions(opts)
 	groups := collectOverrideGroups(profiles, opts)
+	direct := directGateways(profiles, groups, opts)
 
 	var res OverrideResult
 	for _, g := range groups {
@@ -101,14 +104,47 @@ func GenerateOverride(profiles []OverrideProfile, opts OverrideOptions) Override
 
 	switch opts.Format {
 	case OverrideJS:
-		res.Content = renderOverrideJS(groups, opts, res.TotalRules)
+		res.Content = renderOverrideJS(groups, direct, opts, res.TotalRules)
 	case OverrideRuleSet:
-		res.Content = renderOverrideRuleSet(groups, opts, res.TotalRules)
+		res.Content = renderOverrideRuleSet(groups, direct, opts, res.TotalRules)
 	default:
-		res.Content = renderOverrideYAML(groups, opts, res.TotalRules)
+		res.Content = renderOverrideYAML(groups, direct, opts, res.TotalRules)
 	}
 	return res
 }
+
+const directGatewayHint = "接入点网关需直连，否则无法重新登录；同一域名下的统一认证站点打不开时，也请在此添加 DIRECT 规则"
+
+// directGateways returns the gateways that WholeZones would send through the
+// tunnel they provide. Nobody could log in again once it is down.
+func directGateways(profiles []OverrideProfile, groups []overrideGroup, opts OverrideOptions) []string {
+	if !opts.WholeZones {
+		return nil
+	}
+	zones := make(map[string]bool)
+	for _, group := range groups {
+		for _, rule := range group.rules {
+			if rule.kind == ruleDomainSuffix {
+				zones[rule.value] = true
+			}
+		}
+	}
+	var hosts []string
+	for _, profile := range profiles {
+		gateway, err := url.Parse(profile.Gateway)
+		if err != nil {
+			continue
+		}
+		host := normalize(gateway.Hostname())
+		if ValidDomain(host) && ParentZone(host, func(zone string) bool { return zones[zone] }) != "" && !slices.Contains(hosts, host) {
+			hosts = append(hosts, host)
+		}
+	}
+	slices.Sort(hosts)
+	return hosts
+}
+
+func formatDirectRule(host string) string { return "DOMAIN," + host + ",DIRECT" }
 
 func normalizeOverrideOptions(opts OverrideOptions) OverrideOptions {
 	switch opts.Format {
@@ -389,7 +425,7 @@ func formatClashRule(r overrideRule, proxyName string, noResolve, withProxy bool
 	return b.String()
 }
 
-func renderOverrideYAML(groups []overrideGroup, opts OverrideOptions, totalRules int) string {
+func renderOverrideYAML(groups []overrideGroup, direct []string, opts OverrideOptions, totalRules int) string {
 	var b strings.Builder
 	b.WriteString("# nelan 自动生成的 Mihomo / Clash 覆写配置\n")
 	b.WriteString("proxies:\n")
@@ -412,6 +448,12 @@ func renderOverrideYAML(groups []overrideGroup, opts OverrideOptions, totalRules
 	}
 
 	b.WriteString("rules:\n")
+	if len(direct) > 0 && opts.IncludeComments {
+		b.WriteString("  # " + directGatewayHint + "\n")
+	}
+	for _, host := range direct {
+		b.WriteString("  - " + yamlSingleOrDoubleQuote(formatDirectRule(host)) + "\n")
+	}
 	for _, g := range groups {
 		if opts.IncludeComments {
 			b.WriteString("  # ")
@@ -428,7 +470,7 @@ func renderOverrideYAML(groups []overrideGroup, opts OverrideOptions, totalRules
 	return b.String()
 }
 
-func renderOverrideRuleSet(groups []overrideGroup, opts OverrideOptions, totalRules int) string {
+func renderOverrideRuleSet(groups []overrideGroup, direct []string, opts OverrideOptions, totalRules int) string {
 	var b strings.Builder
 	b.WriteString("# nelan 自动生成的 Mihomo Rule-Provider 规则集\n")
 	if totalRules == 0 {
@@ -437,6 +479,13 @@ func renderOverrideRuleSet(groups []overrideGroup, opts OverrideOptions, totalRu
 		return b.String()
 	}
 
+	// A rule set has no targets, so these belong into the rules that use it.
+	for i, host := range direct {
+		if i == 0 {
+			b.WriteString("# " + directGatewayHint + "。请在引用本规则集的规则之前加入：\n")
+		}
+		b.WriteString("#   - " + formatDirectRule(host) + "\n")
+	}
 	b.WriteString("payload:\n")
 	for _, g := range groups {
 		if opts.IncludeComments {
@@ -454,7 +503,7 @@ func renderOverrideRuleSet(groups []overrideGroup, opts OverrideOptions, totalRu
 	return b.String()
 }
 
-func renderOverrideJS(groups []overrideGroup, opts OverrideOptions, totalRules int) string {
+func renderOverrideJS(groups []overrideGroup, direct []string, opts OverrideOptions, totalRules int) string {
 	var b strings.Builder
 	b.WriteString("// nelan 自动生成的 Mihomo 覆写脚本\n")
 	b.WriteString("function main(config) {\n")
@@ -482,6 +531,12 @@ func renderOverrideJS(groups []overrideGroup, opts OverrideOptions, totalRules i
 		b.WriteString("  const nelanRules = [];\n\n")
 	} else {
 		b.WriteString("  const nelanRules = [\n")
+		if len(direct) > 0 && opts.IncludeComments {
+			b.WriteString("    // " + directGatewayHint + "\n")
+		}
+		for _, host := range direct {
+			b.WriteString("    " + quoteDoubleEscaped(formatDirectRule(host)) + ",\n")
+		}
 		for _, g := range groups {
 			if opts.IncludeComments {
 				b.WriteString("    // ")

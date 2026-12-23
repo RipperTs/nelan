@@ -470,3 +470,32 @@ func TestGenerateOverride_WholeZones(t *testing.T) {
 		t.Fatal("默认不应扩大到整个域名后缀")
 	}
 }
+
+func TestGenerateOverride_WholeZonesKeepsGatewaysDirect(t *testing.T) {
+	profiles := []OverrideProfile{
+		{ID: "p1", Name: "办公网", Gateway: "https://VPN.example.com:4430", Online: true, Resources: []Resource{
+			{AppID: "oa", AppName: "OA", Domain: "oa.example.com", FirstPort: 80, LastPort: 80, Protocol: "tcp"},
+		}},
+		{ID: "p2", Name: "离线", Gateway: "https://login.example.com"},
+		{ID: "p3", Name: "其他", Gateway: "https://vpn.example.org"},
+		{ID: "p4", Name: "地址", Gateway: "https://192.0.2.1"},
+	}
+	for _, format := range []OverrideFormat{OverrideYAML, OverrideJS, OverrideRuleSet} {
+		content := GenerateOverride(profiles, OverrideOptions{Format: format, OnlyOnline: true, WholeZones: true}).Content
+		zone := strings.Index(content, "DOMAIN-SUFFIX,example.com")
+		for _, host := range []string{"vpn.example.com", "login.example.com"} {
+			if at := strings.Index(content, "DOMAIN,"+host+",DIRECT"); at < 0 || at > zone {
+				t.Errorf("%s: %s 应在后缀规则之前直连：\n%s", format, host, content)
+			}
+		}
+		if strings.Contains(content, "example.org") || strings.Contains(content, "192.0.2.1") {
+			t.Errorf("%s: 不应为无关网关生成规则：\n%s", format, content)
+		}
+		if format == OverrideRuleSet && !strings.Contains(content, "#   - DOMAIN,vpn.example.com,DIRECT") {
+			t.Errorf("规则集不支持指定目标，只能用注释说明：\n%s", content)
+		}
+		if content := GenerateOverride(profiles, OverrideOptions{Format: format}).Content; strings.Contains(content, "DIRECT") {
+			t.Errorf("%s: 默认不应生成直连规则：\n%s", format, content)
+		}
+	}
+}

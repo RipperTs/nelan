@@ -130,6 +130,7 @@ func (w *workspace) renderOverridePage() {
 			profiles = append(profiles, routing.OverrideProfile{
 				ID:        p.ID,
 				Name:      p.Name,
+				Gateway:   p.Gateway,
 				Online:    p.Status == app.Online,
 				Resources: p.Resources,
 				Disabled:  p.Disabled,
