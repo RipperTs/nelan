@@ -65,6 +65,9 @@ type TunMode struct {
 	peer         Mode
 	systemRoutes RouteManager
 	authorize    func(context.Context) error
+	nameManager  NameManager
+	nameSource   NameSource
+	names        *tunNames
 	tunnel       TunDevice
 	cancel       context.CancelFunc
 	logs         *LogStore
@@ -96,6 +99,12 @@ func (m *TunMode) WithRoutes(routes RouteManager) { m.systemRoutes = routes }
 // the user when necessary. Call it before the mode is used.
 func (m *TunMode) WithAuthorizer(authorize func(context.Context) error) { m.authorize = authorize }
 
+// WithNames makes the system resolve the internal names of source while the
+// mode is active. Call it before the mode is used.
+func (m *TunMode) WithNames(manager NameManager, source NameSource) {
+	m.nameManager, m.nameSource = manager, source
+}
+
 // WithLogger attaches an optional LogStore to record TUN mode lifecycle events.
 func (m *TunMode) WithLogger(logs *LogStore) {
 	m.mu.Lock()
@@ -104,7 +113,9 @@ func (m *TunMode) WithLogger(logs *LogStore) {
 }
 
 // Set starts or stops the data plane. The tunnel outlives this call: only
-// stopping or Close cancels it. Starting again while active is a no-op.
+// stopping or Close cancels it. Starting again while active is a no-op. When
+// only internal names could not be set up, Set returns an error with the mode
+// active, as connections to addresses work.
 func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 	// Stopping never asks: declining would leave the user stuck with TUN on.
 	if enabled && (m.peer == nil || !m.peer.Active()) {
@@ -160,6 +171,11 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 	}
 	m.tunnel, m.cancel = device, cancel
 	m.logs.Addf(LogInfo, "TUN 已启用（接口 %s，%d 条路由）", device.InterfaceName(), len(routes))
+	if m.nameManager != nil {
+		if m.names, err = startTunNames(ctx, m.nameManager, m.nameSource, routes, m.logs); err != nil {
+			return fmt.Errorf("TUN 已启用，但内网域名暂时无法解析：%w", err)
+		}
+	}
 	return nil
 }
 
@@ -226,6 +242,13 @@ func (m *TunMode) stop(ctx context.Context) error {
 	if m.tunnel == nil {
 		return nil
 	}
+	var namesErr error
+	if m.names != nil {
+		if namesErr = m.names.stop(ctx); namesErr != nil {
+			m.logs.Addf(LogWarn, "%v，下次启动会重试", namesErr)
+		}
+		m.names = nil
+	}
 	closed, err := m.teardown(ctx, m.tunnel, m.cancel)
 	if !closed {
 		m.logs.Addf(LogError, "移除 TUN 系统路由失败：%v", err)
@@ -237,7 +260,7 @@ func (m *TunMode) stop(ctx context.Context) error {
 	} else {
 		m.logs.Add(LogInfo, "TUN 已关闭")
 	}
-	return err
+	return errors.Join(err, namesErr)
 }
 
 // teardown removes the system routes and then closes device. It reports false

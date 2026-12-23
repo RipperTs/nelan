@@ -41,17 +41,18 @@ const (
 	// tunHelperVersion identifies the requests and behavior of the helper. App
 	// updates keep using the installed copy; raise this when they need a new
 	// one, which asks for the password once more.
-	tunHelperVersion = 1
+	tunHelperVersion = 2
 
 	helperOpen   = "open"
 	helperAdd    = "add"
 	helperDelete = "delete"
 	helperPing   = "ping"
+	helperNames  = "names"
 
 	helperStartTimeout = 5 * time.Second
 	helperCallTimeout  = 15 * time.Second
 	helperRouteTimeout = 10 * time.Second
-	helperMaxMessage   = 4096
+	helperMaxMessage   = 32 << 10
 
 	// helperMaxAddresses bounds what all routes added by helpers cover together.
 	// Any program of the user can reach the helper, so it must not be able to
@@ -77,7 +78,7 @@ func helperFilesFor(uid int) helperFiles {
 }
 
 const (
-	installPrompt   = "nelan 首次启用 TUN 模式需要安装网络助手，用于创建虚拟网卡和设置路由。之后启用 TUN 无需再输入密码。"
+	installPrompt   = "nelan 需要安装或更新 TUN 网络助手，用于创建虚拟网卡、设置路由和解析内网域名。之后启用 TUN 无需再输入密码。"
 	uninstallPrompt = "nelan 需要管理员授权才能移除 TUN 网络助手。"
 )
 
@@ -152,6 +153,8 @@ type helperRequest struct {
 	Op        string       `json:"op"`
 	Prefix    netip.Prefix `json:"prefix"`
 	Interface string       `json:"interface,omitempty"`
+	Zones     []string     `json:"zones,omitempty"`
+	Port      int          `json:"port,omitempty"`
 }
 
 type helperResponse struct {
@@ -257,6 +260,17 @@ func changeRoute(ctx context.Context, op string, entry Route) error {
 		return err
 	}
 	_, _, err := tunHelper.call(helperRequest{Op: op, Prefix: entry.Prefix, Interface: entry.Interface})
+	return err
+}
+
+// changeResolvers replaces the zones the system resolves with the DNS server on
+// port of the loopback address. The helper drops them when its connection ends,
+// so they do not outlive a crash of the app.
+func changeResolvers(zones []string, port int) error {
+	if IsElevated() {
+		return setSystemResolvers(os.Getuid(), zones, port)
+	}
+	_, _, err := tunHelper.call(helperRequest{Op: helperNames, Zones: zones, Port: port})
 	return err
 }
 
@@ -428,7 +442,10 @@ func serveInherited(owner int) error {
 	if uid, ok := peerUID(conn); !ok || uid != owner && uid != 0 {
 		return errors.New("拒绝其他用户的连接")
 	}
-	serveTUNHelper(conn, helperOps{open: openUTUN, route: runRouteCommand, owns: isTUNInterface, covered: coveredAddresses})
+	serveTUNHelper(conn, helperOps{
+		open: openUTUN, route: runRouteCommand, owns: isTUNInterface, covered: coveredAddresses,
+		names: func(zones []string, port int) error { return setSystemResolvers(owner, zones, port) },
+	})
 	return nil
 }
 
@@ -474,6 +491,9 @@ func uninstallTUNHelper(owner int) error {
 	// Fails when the job is not loaded; the files go either way.
 	_ = launchctl("bootout", "system/"+files.label)
 	var failed []error
+	if err := setSystemResolvers(owner, nil, 0); err != nil {
+		failed = append(failed, err)
+	}
 	for _, path := range []string{files.plist, files.binary, files.socket} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			failed = append(failed, err)
@@ -520,9 +540,16 @@ type helperOps struct {
 	route   func(context.Context, string, Route) error
 	owns    func(string) bool
 	covered func() (uint64, error)
+	names   func(zones []string, port int) error
 }
 
 func serveTUNHelper(conn *net.UnixConn, ops helperOps) {
+	named := false
+	defer func() {
+		if named {
+			_ = ops.names(nil, 0)
+		}
+	}()
 	for {
 		var request helperRequest
 		fd, err := readHelperMessage(conn, &request)
@@ -531,6 +558,9 @@ func serveTUNHelper(conn *net.UnixConn, ops helperOps) {
 			return
 		}
 		response, fd := ops.handle(request)
+		if request.Op == helperNames {
+			named = len(request.Zones) > 0
+		}
 		err = writeHelperMessage(conn, response, fd)
 		// The app holds the only reference, so the interface goes with it.
 		closeFD(fd)
@@ -550,6 +580,14 @@ func (ops helperOps) handle(request helperRequest) (helperResponse, int) {
 			return failedResponse(err), -1
 		}
 		return helperResponse{Interface: name}, fd
+	case helperNames:
+		if err := validateResolvers(request.Zones, request.Port); err != nil {
+			return failedResponse(err), -1
+		}
+		if err := ops.names(request.Zones, request.Port); err != nil {
+			return failedResponse(err), -1
+		}
+		return helperResponse{}, -1
 	case helperAdd, helperDelete:
 		if !validRoutePrefix(request.Prefix) || request.Prefix != request.Prefix.Masked() {
 			return helperResponse{Error: "路由前缀无效"}, -1

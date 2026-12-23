@@ -80,6 +80,14 @@ func runMain() bool {
 			startupErrors = append(startupErrors, "TUN 路由恢复失败："+err.Error())
 		}
 	}
+	var names *platform.Names
+	if routes != nil && platform.NamesSupported() {
+		var err error
+		names, err = platform.OpenNames(filepath.Join(appDir, "internal-names.json"))
+		if err != nil {
+			startupErrors = append(startupErrors, "内网域名设置恢复失败："+err.Error())
+		}
+	}
 	options.StartupError = strings.Join(startupErrors, "\n")
 	for _, problem := range startupErrors {
 		logger.Print(problem)
@@ -115,6 +123,9 @@ func runMain() bool {
 		options.TUN.WithRoutes(routes)
 		options.TUN.WithAuthorizer(platform.AuthorizeTUN)
 		options.TUN.WithLogger(service.Logs())
+		if names != nil {
+			options.TUN.WithNames(names, service)
+		}
 		if options.Proxy != nil {
 			app.LinkModes(options.Proxy, options.TUN)
 		}

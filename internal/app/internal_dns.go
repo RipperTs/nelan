@@ -5,12 +5,14 @@ import (
 	"errors"
 	"maps"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"nelan/internal/routing"
+	"nelan/internal/store"
 	"nelan/internal/vpn"
 )
 
@@ -104,12 +106,28 @@ func (s *Service) InternalZones() []string {
 	return slices.Sorted(maps.Keys(s.internal.zones))
 }
 
+// Connecting reports whether a profile is logging in, for the first time or again.
+func (s *Service) Connecting() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, current := range s.connections {
+		if current.status == Connecting {
+			return true
+		}
+	}
+	return false
+}
+
 // LookupInternal resolves host with the online gateways responsible for its
-// zone. It returns no addresses for names outside every internal zone and for
-// names the gateways do not know.
+// zone. It returns no addresses for names outside every internal zone, nor for
+// the gateways themselves, which must stay reachable without a tunnel.
 func (s *Service) LookupInternal(ctx context.Context, host string) ([]netip.Addr, error) {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	s.mu.Lock()
+	if s.isGatewayLocked(host) {
+		s.mu.Unlock()
+		return nil, nil
+	}
 	names := s.internal
 	zone := routing.ParentZone(host, func(zone string) bool { return len(names.zones[zone]) > 0 })
 	type candidate struct {
@@ -156,4 +174,11 @@ func (s *Service) LookupInternal(ctx context.Context, host string) ([]netip.Addr
 		return found, nil
 	}
 	return nil, failed
+}
+
+func (s *Service) isGatewayLocked(host string) bool {
+	return slices.ContainsFunc(s.config.Profiles, func(profile store.Profile) bool {
+		gateway, err := url.Parse(profile.Gateway)
+		return err == nil && strings.EqualFold(strings.TrimSuffix(gateway.Hostname(), "."), host)
+	})
 }
