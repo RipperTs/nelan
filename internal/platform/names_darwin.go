@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,13 +16,18 @@ type namesState struct {
 	dir       string
 	owner     int
 	resolvers func(zones []string, port int) error
+	bypass    bypassList
+	bypassed  []string // entries of the last complete sync
 }
 
 // NamesSupported reports whether TUN can resolve internal names on this platform.
 func NamesSupported() bool { return true }
 
-func openNames(string) (*Names, error) {
-	n := &Names{namesState{dir: resolverDir, owner: os.Getuid(), resolvers: changeResolvers}}
+func openNames(journalPath string) (*Names, error) {
+	n := &Names{namesState{
+		dir: resolverDir, owner: os.Getuid(), resolvers: changeResolvers,
+		bypass: bypassList{backend: networksetupBypass{}, journalPath: journalPath},
+	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return n, n.remove(ctx)
@@ -34,25 +40,39 @@ func (n *namesState) apply(ctx context.Context, zones []string, port int) error 
 		return err
 	}
 	zones = slices.Compact(slices.Sorted(slices.Values(zones)))
-	if n.resolversMatch(zones, port) {
+	if !n.resolversMatch(zones, port) {
+		if err := n.resolvers(zones, port); err != nil {
+			return fmt.Errorf("设置内网域名解析失败：%w", err)
+		}
+	}
+	entries := bypassEntries(zones)
+	if slices.Equal(entries, n.bypassed) && n.bypass.intact(ctx, entries) {
 		return nil
 	}
-	if err := n.resolvers(zones, port); err != nil {
-		return fmt.Errorf("设置内网域名解析失败：%w", err)
+	n.bypassed = nil
+	// Services of other software may refuse changes, which matters only when
+	// their settings are the ones in use.
+	if err := n.bypass.sync(ctx, entries); err != nil && !n.bypass.intact(ctx, entries) {
+		return fmt.Errorf("设置代理忽略列表失败：%w", err)
 	}
+	n.bypassed = entries
 	return nil
 }
 
-func (n *namesState) remove(context.Context) error {
+func (n *namesState) remove(ctx context.Context) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.resolversMatch(nil, 0) {
-		return nil
+	n.bypassed = nil
+	var failed []error
+	if err := n.bypass.sync(ctx, nil); err != nil {
+		failed = append(failed, fmt.Errorf("还原代理忽略列表失败：%w", err))
 	}
-	if err := n.resolvers(nil, 0); err != nil {
-		return fmt.Errorf("还原内网域名解析失败：%w", err)
+	if !n.resolversMatch(nil, 0) {
+		if err := n.resolvers(nil, 0); err != nil {
+			failed = append(failed, fmt.Errorf("还原内网域名解析失败：%w", err))
+		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // resolversMatch reports whether nelan's files are exactly those for zones. The

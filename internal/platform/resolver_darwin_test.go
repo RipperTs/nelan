@@ -108,7 +108,7 @@ func TestNamesRepairAndRemove(t *testing.T) {
 	names := &Names{namesState{dir: dir, owner: 501, resolvers: func(zones []string, port int) error {
 		calls++
 		return replaceResolvers(dir, 501, zones, port)
-	}}}
+	}, bypass: bypassList{backend: newFakeBypass(), journalPath: filepath.Join(t.TempDir(), "names.json")}}}
 	ctx := t.Context()
 	apply := func(want int) {
 		t.Helper()
