@@ -303,6 +303,7 @@ type workspace struct {
 	overrideScopeLabel  *ui.Signal[string]
 	overrideProxyName   *ui.Signal[string]
 	overrideNoResolve   *ui.Signal[bool]
+	overrideWholeZones  *ui.Signal[bool]
 	overrideComments    *ui.Signal[bool]
 	overrideOnlyEnabled *ui.Signal[bool]
 	overrideOnlyOnline  *ui.Signal[bool]
@@ -401,6 +402,7 @@ func View(service *app.Service, socks string, options NetworkOptions) func() {
 			overrideScopeLabel:  ui.NewSignal(overrideScopeAllLabel),
 			overrideProxyName:   ui.NewSignal("nelan"),
 			overrideNoResolve:   ui.NewSignal(true),
+			overrideWholeZones:  ui.NewSignal(false),
 			overrideComments:    ui.NewSignal(true),
 			overrideOnlyEnabled: ui.NewSignal(true),
 			overrideOnlyOnline:  ui.NewSignal(true),

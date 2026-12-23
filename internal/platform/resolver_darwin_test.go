@@ -2,6 +2,7 @@ package platform
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,5 +136,28 @@ func TestNamesRepairAndRemove(t *testing.T) {
 	}
 	if own, _ := ownResolvers(dir, 501); len(own) != 0 || calls != 3 {
 		t.Fatalf("还原后剩余 %v，助手被调用 %d 次", own, calls)
+	}
+}
+
+func TestResolversServed(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dir := t.TempDir()
+	names := namesState{dir: dir, owner: 501}
+	if names.resolversServed() {
+		t.Fatal("没有解析配置时不应视为正在使用")
+	}
+	if err := replaceResolvers(dir, 501, []string{"example.com"}, listener.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	if !names.resolversServed() {
+		t.Fatal("端口有服务时应视为正在使用")
+	}
+	listener.Close()
+	if names.resolversServed() {
+		t.Fatal("端口无服务时应视为残留")
 	}
 }

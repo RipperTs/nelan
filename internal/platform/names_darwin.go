@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -30,7 +32,34 @@ func openNames(journalPath string) (*Names, error) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	if n.resolversServed() {
+		// Another instance with its own configuration is using them.
+		return n, n.bypass.sync(ctx, nil)
+	}
 	return n, n.remove(ctx)
+}
+
+// resolversServed reports whether something still answers on the port that
+// nelan's files name, which is not so after a crash.
+func (n *namesState) resolversServed() bool {
+	own, err := ownResolvers(n.dir, n.owner)
+	if err != nil || len(own) == 0 {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(n.dir, own[0]))
+	if err != nil {
+		return false
+	}
+	_, port, found := strings.Cut(strings.TrimSpace(string(data)), "\nport ")
+	if !found {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", port), time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 func (n *namesState) apply(ctx context.Context, zones []string, port int) error {

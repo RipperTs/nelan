@@ -40,6 +40,7 @@ type OverrideOptions struct {
 	OnlyEnabled     bool   // skip Disabled[r.AppID]
 	OnlyOnline      bool   // skip offline profiles (if false, still includes known resources)
 	NoResolve       bool   // append ",no-resolve" to IP-CIDR / IP-CIDR6 rules
+	WholeZones      bool   // route the registrable domain instead of the single hosts published in it
 	IncludeComments bool   // group rules with readable "# <Profile> · <AppName>" comments
 }
 
@@ -152,6 +153,9 @@ func collectOverrideGroups(profiles []OverrideProfile, opts OverrideOptions) []o
 				continue
 			}
 			extracted := extractResourceRules(r)
+			if zone := InternalZone(r.Domain); opts.WholeZones && zone != "" {
+				extracted = []overrideRule{{kind: ruleDomainSuffix, value: zone}}
+			}
 			if len(extracted) == 0 {
 				continue
 			}

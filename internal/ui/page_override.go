@@ -166,6 +166,7 @@ func (w *workspace) renderOverridePage() {
 			OnlyEnabled:     w.overrideOnlyEnabled.Get(),
 			OnlyOnline:      w.overrideOnlyOnline.Get(),
 			NoResolve:       w.overrideNoResolve.Get(),
+			WholeZones:      w.overrideWholeZones.Get(),
 			IncludeComments: w.overrideComments.Get(),
 		})
 	})
@@ -353,6 +354,7 @@ func (w *workspace) renderOverridePage() {
 						ui.Text("规则筛选").Style(overrideOptionGroupLabelStyle)
 						renderOverrideCheckbox(w.overrideOnlyEnabled, "仅已启用", "toggle-override-enabled")
 						renderOverrideCheckbox(w.overrideOnlyOnline, "仅在线", "toggle-override-online")
+						renderOverrideCheckbox(w.overrideWholeZones, "整个域名后缀", "toggle-override-whole-zones")
 					})
 
 					ui.Box().Style(

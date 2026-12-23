@@ -449,3 +449,24 @@ func TestGenerateOverride_IPv4AndIPv6RangeDecompositionAndDeterminism(t *testing
 		t.Fatalf("got ruleLines:\n%v\nwant:\n%v", ruleLines, want)
 	}
 }
+
+func TestGenerateOverride_WholeZones(t *testing.T) {
+	profiles := []OverrideProfile{{ID: "p1", Name: "办公网", Online: true, Resources: []Resource{
+		{AppID: "oa", AppName: "OA", Domain: "oa.corp.example.com", FirstPort: 80, LastPort: 80, Protocol: "tcp"},
+		{AppID: "git", AppName: "Git", Domain: "*.git.example.com", FirstPort: 443, LastPort: 443, Protocol: "tcp"},
+		{AppID: "host", AppName: "Host", Domain: "intranet", FirstPort: 80, LastPort: 80, Protocol: "tcp"},
+		{AppID: "net", AppName: "Net", First: netip.MustParseAddr("10.1.0.0"), Last: netip.MustParseAddr("10.1.0.255"), FirstPort: 443, LastPort: 443, Protocol: "tcp"},
+	}}}
+	res := GenerateOverride(profiles, OverrideOptions{WholeZones: true, NoResolve: true})
+	if res.SuffixCount != 1 || res.DomainCount != 1 || res.CIDRCount != 1 {
+		t.Fatalf("规则数量不正确：%+v", res)
+	}
+	for _, want := range []string{"DOMAIN-SUFFIX,example.com,nelan", "DOMAIN,intranet,nelan", "IP-CIDR,10.1.0.0/24,nelan,no-resolve"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("缺少规则 %q：\n%s", want, res.Content)
+		}
+	}
+	if res := GenerateOverride(profiles, OverrideOptions{}); strings.Contains(res.Content, "DOMAIN-SUFFIX,example.com,") {
+		t.Fatal("默认不应扩大到整个域名后缀")
+	}
+}
