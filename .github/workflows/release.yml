@@ -140,12 +140,43 @@ jobs:
         if: matrix.name == 'Windows' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y nsis
 
+      # Only the repository that updates.github names has the update signing
+      # keys and receives the files of -upload.
+      - name: Check where updates are published
+        id: target
+        shell: bash
+        run: |
+          if [ "$GITHUB_REPOSITORY" = "$(jq -r .updates.github mygo.json)" ]; then
+            echo "updates=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "updates=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and upload
+        if: steps.target.outputs.updates == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65 }}
         run: go tool mygo build -platform "${{ matrix.platform }}" -upload
+
+      # A fork publishes the installers in its own release. install.sh and
+      # install.ps1 are left out: they install from updates.github.
+      - name: Build and upload the installers of a fork
+        if: steps.target.outputs.updates != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-release.outputs.tag }}
+        run: |
+          go tool mygo build -platform "${{ matrix.platform }}"
+          shopt -s nullglob
+          FILES=(build/*/*.dmg build/*/*-setup-*.exe)
+          if [ "${#FILES[@]}" -ne 2 ]; then
+            echo "::error::Expected 2 installers, found ${#FILES[@]}: ${FILES[*]}"
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FILES[@]}"
 
   publish:
     name: Publish Release (${{ needs.draft-release.outputs.tag }})

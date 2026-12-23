@@ -6,6 +6,7 @@
 - **E2E 与截图验证**：可以使用 MyGo `plugins/automation`（`-tags e2e`）实现自动化测试与真实窗口截图验证。
 - **及时提交**：每次完成改动并通过验证后，立即创建清晰的 git commit。
 - **发版与 Release 更新日志**：发版时除更新 `mygo.json` 与 `CHANGELOG.md` 并推送 `v*` 标签外，必须在对应的 GitHub Release 正文中写入当前版本的更新日志（优先由 `.github/workflows/release.yml` 从 `CHANGELOG.md` 自动提取，必要时通过 `gh release edit <tag>` 补充或同步）。
+- **fork 发版**：`release.yml` 仅在 `mygo.json` 的 `updates.github` 所指仓库中使用签名密钥与 `-upload`；其他仓库只构建 dmg 与 Windows 安装包并上传到自己的 Release，不生成更新清单，也不附带会从 `updates.github` 下载的 `install.sh` / `install.ps1`。
 
 ## 构建、检查与 E2E 自动化
 
