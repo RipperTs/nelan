@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 
 	"nelan/internal/routing"
 )
@@ -19,17 +20,70 @@ func (s *Service) DialHTTPContext(ctx context.Context, network, address string) 
 // DialSOCKSContext strictly forwards matched enabled apps through the tunnel
 // and rejects unmatched traffic with routing.ErrUnmatched.
 func (s *Service) DialSOCKSContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return s.dialTunnel(ctx, "SOCKS5", "", network, address, true)
+	return s.dialTunnelOnly(ctx, "SOCKS5", network, address)
 }
 
 // DialTUNContext strictly forwards matched enabled apps through the tunnel
 // and rejects unmatched traffic with routing.ErrUnmatched.
 func (s *Service) DialTUNContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return s.dialTunnel(ctx, "TUN", "", network, address, true)
+	return s.dialTunnelOnly(ctx, "TUN", network, address)
+}
+
+// dialTunnelResolved matches the target as given first. Gateways often publish
+// a host only for some ports, or only the network it is in, so an unmatched
+// name is matched again by the addresses the gateway's own DNS has for it.
+// Those addresses are returned with routing.ErrUnmatched.
+func (s *Service) dialTunnelResolved(ctx context.Context, source, network, address string) (net.Conn, []netip.Addr, error) {
+	conn, err := s.dialTunnel(ctx, source, "", network, address)
+	if !errors.Is(err, routing.ErrUnmatched) {
+		return conn, nil, err
+	}
+	target, parseErr := routing.ParseTarget(network, address)
+	if parseErr != nil {
+		return nil, nil, parseErr
+	}
+	addresses, lookupErr := s.LookupInternal(ctx, target.Host)
+	var dnsErr *net.DNSError
+	if lookupErr != nil && !(errors.As(lookupErr, &dnsErr) && dnsErr.IsNotFound) {
+		s.logs.Addf(LogWarn, "[分流] %s -> 内网解析失败 %s：%v", source, target.Host, lookupErr)
+	}
+	for _, ip := range addresses {
+		literal := target
+		literal.Host = ip.String()
+		conn, err := s.dialTunnel(ctx, source, target.Address(), network, literal.Address())
+		if !errors.Is(err, routing.ErrUnmatched) {
+			return conn, nil, err
+		}
+	}
+	return nil, addresses, routing.ErrUnmatched
+}
+
+func (s *Service) dialTunnelOnly(ctx context.Context, source, network, address string) (net.Conn, error) {
+	conn, addresses, err := s.dialTunnelResolved(ctx, source, network, address)
+	if errors.Is(err, routing.ErrUnmatched) {
+		dest := address
+		if target, err := routing.ParseTarget(network, address); err == nil {
+			dest = target.Address()
+		}
+		if len(addresses) > 0 {
+			s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s（内网地址 %s 不在接入点的资源范围内）", source, dest, formatAddresses(addresses))
+		} else {
+			s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
+		}
+	}
+	return conn, err
+}
+
+func formatAddresses(addresses []netip.Addr) string {
+	texts := make([]string, len(addresses))
+	for i, address := range addresses {
+		texts[i] = address.String()
+	}
+	return strings.Join(texts, "、")
 }
 
 func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, address string) (net.Conn, error) {
-	conn, err := s.dialTunnel(ctx, source, "", network, address, false)
+	conn, _, err := s.dialTunnelResolved(ctx, source, network, address)
 	if !errors.Is(err, routing.ErrUnmatched) {
 		return conn, err
 	}
@@ -56,7 +110,7 @@ func (s *Service) dialTunnelOrDirect(ctx context.Context, source, network, addre
 	for _, ip := range addresses {
 		literal := target
 		literal.Host = ip.Unmap().String()
-		conn, err := s.dialTunnel(ctx, source, target.Address(), network, literal.Address(), false)
+		conn, err := s.dialTunnel(ctx, source, target.Address(), network, literal.Address())
 		if !errors.Is(err, routing.ErrUnmatched) {
 			return conn, err
 		}

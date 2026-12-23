@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"slices"
@@ -187,9 +188,24 @@ func (w *workspace) renderOverridePage() {
 		return lines
 	}, slices.Equal)
 
+	testCtx, cancelTest := context.WithCancel(w.ctx)
+	ui.OnCleanup(cancelTest)
 	runTest := func() {
 		res := w.service.TestRoute(w.overrideTestInput.Peek())
-		w.overrideTestResult.Set(&res)
+		shown := &res
+		w.overrideTestResult.Set(shown)
+		if res.Verdict != app.RouteUnmatched {
+			return
+		}
+		go func() {
+			resolved := w.service.ResolveRoute(testCtx, res)
+			c.Post(func() {
+				// A newer test or a closed page makes this answer obsolete.
+				if testCtx.Err() == nil && resolved.Message != res.Message && w.overrideTestResult.Peek() == shown {
+					w.overrideTestResult.Set(&resolved)
+				}
+			})
+		}()
 	}
 
 	isRuleSet := func() bool {
@@ -558,8 +574,8 @@ func (w *workspace) renderOverridePage() {
 							}
 							pillText := fmt.Sprintf("%s → %s ×", choice.Target.Address(), profileName)
 							ui.ButtonBase().
-								Label("移除路由归属 "+choice.Target.Address()).
-								Key("choice-pill-"+choice.Target.Address()).
+								Label("移除路由归属 " + choice.Target.Address()).
+								Key("choice-pill-" + choice.Target.Address()).
 								BaseStyle(choicePillStyle).
 								OnClick(func() {
 									w.run(func() error {

@@ -99,6 +99,7 @@ type Service struct {
 	settingsWake chan struct{}
 	connections  map[string]*connection
 	routes       *routing.Snapshot
+	internal     *internalNames
 	conflict     *routing.Conflict
 	flows        map[*flow]struct{}
 	activeFlows  atomic.Int64
@@ -700,6 +701,7 @@ func (s *Service) rebuildLocked() {
 		choices[choice.Target] = choice.ProfileID
 	}
 	s.routes = routing.NewSnapshot(profiles, choices)
+	s.internal = s.buildInternalNamesLocked()
 	if s.conflict != nil {
 		prevTarget := s.conflict.Target
 		var conflict *routing.Conflict

@@ -490,7 +490,7 @@ func (s *Service) Close() {
 }
 
 func (s *Service) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return s.dialTunnel(ctx, "代理", "", network, address, true)
+	return s.dialTunnelOnly(ctx, "代理", network, address)
 }
 
 func formatRouteDest(displayTarget, actualTarget string) string {
@@ -507,7 +507,9 @@ func formatTunnelScope(profileName, appName string) string {
 	return fmt.Sprintf("（%s）", profileName)
 }
 
-func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network, address string, logUnmatched bool) (net.Conn, error) {
+// dialTunnel dials address through the profile whose resources match it. It
+// leaves reporting routing.ErrUnmatched to the caller.
+func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network, address string) (net.Conn, error) {
 	target, err := routing.ParseTarget(network, address)
 	if err != nil {
 		return nil, err
@@ -534,10 +536,6 @@ func (s *Service) dialTunnel(ctx context.Context, source, displayTarget, network
 			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（应用已停用） %s", source, dest)
 		case errors.Is(err, routing.ErrOffline):
 			s.logs.Addf(LogWarn, "[分流] %s -> 已拦截（接入点未连接） %s", source, dest)
-		case errors.Is(err, routing.ErrUnmatched):
-			if logUnmatched {
-				s.logs.Addf(LogWarn, "[分流] %s -> 未匹配已拒绝 %s", source, dest)
-			}
 		}
 		s.mu.Unlock()
 		return nil, err

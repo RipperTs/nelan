@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -221,6 +222,30 @@ func (s *Service) TestRoute(rawInput string) RouteTestResult {
 
 	result.Verdict = RouteUnmatched
 	result.Message = unmatchedMessage()
+	return result
+}
+
+// ResolveRoute continues an unmatched TestRoute result the way connections do:
+// it asks the gateways for the internal addresses of the host and tests those.
+// It returns result unchanged when that adds nothing, and may wait for the network.
+func (s *Service) ResolveRoute(ctx context.Context, result RouteTestResult) RouteTestResult {
+	if result.Verdict != RouteUnmatched {
+		return result
+	}
+	addresses, _ := s.LookupInternal(ctx, result.Target.Host)
+	for _, address := range addresses {
+		literal := result.Target
+		literal.Host = address.String()
+		resolved := s.TestRoute(literal.Address())
+		if resolved.Verdict != RouteUnmatched {
+			resolved.Input, resolved.Normalized = result.Input, result.Normalized
+			resolved.Message = fmt.Sprintf("内网解析为 %s，%s", address, resolved.Message)
+			return resolved
+		}
+	}
+	if len(addresses) > 0 {
+		result.Message = fmt.Sprintf("内网解析为 %s，不在任何接入点的资源范围内；%s", formatAddresses(addresses), result.Message)
+	}
 	return result
 }
 
