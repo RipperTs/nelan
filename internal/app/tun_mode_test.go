@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"nelan/internal/app"
 	"nelan/internal/vpn"
+	"nelan/internal/platform"
 	"nelan/internal/routing"
 	"nelan/internal/store"
 	"nelan/internal/tun"
@@ -266,6 +268,97 @@ func TestTunRouteCleanupCanBeRetried(t *testing.T) {
 		if err := mode.Set(ctx, false); err != nil || mode.Active() || !device.closed || len(routes.installed) != 0 {
 			t.Fatalf("重试后应清理路由并关闭设备：%v", err)
 		}
+	}
+}
+
+// orphanedRoutes stands for the macOS routing table without a helper: routes
+// cannot be removed one by one and disappear with the interface.
+type orphanedRoutes struct {
+	device     *fakeTunnel
+	installErr error
+	cleared    bool
+}
+
+func (r *orphanedRoutes) Install(context.Context, string, []netip.Prefix) error { return r.installErr }
+
+func (r *orphanedRoutes) Remove(context.Context) error {
+	if !r.device.closed {
+		return fmt.Errorf("移除失败：%w", platform.ErrTUNHelperUnavailable)
+	}
+	r.cleared = true
+	return nil
+}
+
+func TestTunModeStopsWithoutHelper(t *testing.T) {
+	prefixes := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	for _, installErr := range []error{nil, errors.New("安装失败")} {
+		device := &fakeTunnel{name: "utun9"}
+		routes := &orphanedRoutes{device: device, installErr: installErr}
+		mode := app.NewTunMode(func() []netip.Prefix { return prefixes }, nil,
+			func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) { return device, nil })
+		mode.WithRoutes(routes)
+		if err := mode.Set(t.Context(), true); !errors.Is(err, installErr) {
+			t.Fatalf("启用返回 %v，预期 %v", err, installErr)
+		}
+		if err := mode.Set(t.Context(), false); err != nil {
+			t.Fatalf("助手不可用时仍应能关闭 TUN：%v", err)
+		}
+		if mode.Active() || !device.closed || !routes.cleared {
+			t.Fatalf("应关闭网卡并清除日志：active=%v closed=%v cleared=%v", mode.Active(), device.closed, routes.cleared)
+		}
+	}
+}
+
+func TestTunModeAuthorizesOnlyWhenNeeded(t *testing.T) {
+	var prefixes []netip.Prefix
+	peer := app.NewProxyMode(&fakeSystemProxy{}, nil)
+	started, asked := 0, 0
+	mode := app.NewTunMode(func() []netip.Prefix { return prefixes }, nil,
+		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) {
+			started++
+			return &fakeTunnel{name: "utun9"}, nil
+		})
+	app.LinkModes(peer, mode)
+	var denied error
+	mode.WithAuthorizer(func(context.Context) error {
+		asked++
+		// The dialog may stay open for long, so nothing else may block on it.
+		if mode.Active() != (started > 0) {
+			t.Error("授权期间状态不正确")
+		}
+		return denied
+	})
+	ctx := t.Context()
+	if err := mode.Set(ctx, true); err == nil || asked != 0 {
+		t.Fatalf("没有路由时不应请求授权：%v，次数 %d", err, asked)
+	}
+	prefixes = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	if err := peer.Set(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := mode.Set(ctx, true); err == nil || asked != 0 {
+		t.Fatalf("系统代理占用时不应请求授权：%v，次数 %d", err, asked)
+	}
+	if err := peer.Set(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	denied = errors.New("已取消")
+	if err := mode.Set(ctx, true); !errors.Is(err, denied) || asked != 1 || started != 0 || mode.Active() {
+		t.Fatalf("拒绝授权后不应启动：%v，授权 %d 次，启动 %d 次", err, asked, started)
+	}
+	denied = nil
+	if err := mode.Set(ctx, true); err != nil || asked != 2 || started != 1 {
+		t.Fatalf("授权后应启动：%v，授权 %d 次，启动 %d 次", err, asked, started)
+	}
+	if err := mode.Set(ctx, true); err != nil || asked != 2 {
+		t.Fatalf("重复启用不应再次请求授权：%v，次数 %d", err, asked)
+	}
+	denied = errors.New("已取消")
+	if err := mode.Set(ctx, false); err != nil || asked != 2 || mode.Active() {
+		t.Fatalf("关闭时不应请求授权：%v，次数 %d", err, asked)
+	}
+	if err := mode.Close(ctx); err != nil || asked != 2 {
+		t.Fatalf("退出时不应请求授权：%v，次数 %d", err, asked)
 	}
 }
 

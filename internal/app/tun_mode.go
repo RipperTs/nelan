@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"nelan/internal/platform"
 	"nelan/internal/tun"
 )
 
@@ -63,6 +64,7 @@ type TunMode struct {
 	dial         tun.Dial
 	peer         Mode
 	systemRoutes RouteManager
+	authorize    func(context.Context) error
 	tunnel       TunDevice
 	cancel       context.CancelFunc
 	logs         *LogStore
@@ -90,6 +92,10 @@ func LinkModes(proxy *ProxyMode, tunnel *TunMode) {
 // WithRoutes configures the system route manager used with the TUN data plane.
 func (m *TunMode) WithRoutes(routes RouteManager) { m.systemRoutes = routes }
 
+// WithAuthorizer sets a function that obtains the privileges TUN needs, asking
+// the user when necessary. Call it before the mode is used.
+func (m *TunMode) WithAuthorizer(authorize func(context.Context) error) { m.authorize = authorize }
+
 // WithLogger attaches an optional LogStore to record TUN mode lifecycle events.
 func (m *TunMode) WithLogger(logs *LogStore) {
 	m.mu.Lock()
@@ -100,6 +106,12 @@ func (m *TunMode) WithLogger(logs *LogStore) {
 // Set starts or stops the data plane. The tunnel outlives this call: only
 // stopping or Close cancels it. Starting again while active is a no-op.
 func (m *TunMode) Set(ctx context.Context, enabled bool) error {
+	// Stopping never asks: declining would leave the user stuck with TUN on.
+	if enabled && (m.peer == nil || !m.peer.Active()) {
+		if err := m.Authorize(ctx); err != nil {
+			return err
+		}
+	}
 	if enabled && m.enableMu != nil {
 		m.enableMu.Lock()
 		defer m.enableMu.Unlock()
@@ -116,13 +128,7 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return tunContextError{msg: "启用 TUN 超时，请重试", err: err}
-		}
-		if errors.Is(err, context.Canceled) {
-			return tunContextError{msg: "已取消启用 TUN", err: err}
-		}
-		return err
+		return describeContextError(err)
 	}
 	if m.peer != nil && m.peer.Active() {
 		return errors.New("系统代理正在使用，请先关闭系统代理再启用 TUN")
@@ -142,20 +148,52 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 		if err := m.systemRoutes.Install(ctx, device.InterfaceName(), routes); err != nil {
 			rollback, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer stop()
-			cleanupErr := m.systemRoutes.Remove(rollback)
 			m.logs.Addf(LogError, "启用 TUN 系统路由失败：%v", err)
+			closed, cleanupErr := m.teardown(rollback, device, cancel)
 			// The device can still forward traffic while cleanup is pending.
-			if cleanupErr != nil {
+			if !closed {
 				m.tunnel, m.cancel = device, cancel
 				return errors.Join(fmt.Errorf("启用 TUN 系统路由失败：%w", err), fmt.Errorf("仍有路由待清理，请关闭 TUN 重试：%w", cleanupErr))
 			}
-			cancel()
-			return errors.Join(fmt.Errorf("启用 TUN 系统路由失败：%w", err), device.Close())
+			return errors.Join(fmt.Errorf("启用 TUN 系统路由失败：%w", err), cleanupErr)
 		}
 	}
 	m.tunnel, m.cancel = device, cancel
 	m.logs.Addf(LogInfo, "TUN 已启用（接口 %s，%d 条路由）", device.InterfaceName(), len(routes))
 	return nil
+}
+
+// Authorize obtains the privileges TUN needs before anything else changes, so
+// callers can leave the system proxy on while a password dialog is open. It
+// holds no lock meanwhile: Active, Close and the system proxy must not wait for
+// the user. It does nothing when Set would not start the data plane anyway.
+func (m *TunMode) Authorize(ctx context.Context) error {
+	m.mu.Lock()
+	needed := m.authorize != nil && !m.closed && m.tunnel == nil
+	logs := m.logs
+	m.mu.Unlock()
+	if !needed || ctx.Err() != nil || len(m.routes()) == 0 {
+		return nil
+	}
+	err := m.authorize(ctx)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return describeContextError(ctx.Err())
+	}
+	logs.Addf(LogWarn, "TUN 授权未完成：%v", err)
+	return err
+}
+
+func describeContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return tunContextError{msg: "启用 TUN 超时，请重试", err: err}
+	}
+	if errors.Is(err, context.Canceled) {
+		return tunContextError{msg: "已取消启用 TUN", err: err}
+	}
+	return err
 }
 
 // Active reports whether the TUN data plane is running.
@@ -188,20 +226,36 @@ func (m *TunMode) stop(ctx context.Context) error {
 	if m.tunnel == nil {
 		return nil
 	}
-	if m.systemRoutes != nil {
-		if err := m.systemRoutes.Remove(ctx); err != nil {
-			m.logs.Addf(LogError, "移除 TUN 系统路由失败：%v", err)
-			return fmt.Errorf("移除 TUN 系统路由失败，TUN 仍保持运行：%w", err)
-		}
+	closed, err := m.teardown(ctx, m.tunnel, m.cancel)
+	if !closed {
+		m.logs.Addf(LogError, "移除 TUN 系统路由失败：%v", err)
+		return fmt.Errorf("移除 TUN 系统路由失败，TUN 仍保持运行：%w", err)
 	}
-	device, cancel := m.tunnel, m.cancel
 	m.tunnel, m.cancel = nil, nil
-	cancel()
-	err := device.Close()
 	if err != nil {
 		m.logs.Addf(LogWarn, "关闭 TUN 设备时出现错误：%v", err)
 	} else {
 		m.logs.Add(LogInfo, "TUN 已关闭")
 	}
 	return err
+}
+
+// teardown removes the system routes and then closes device. It reports false
+// and leaves device running when routes remain. Without the macOS helper nobody
+// can remove them one by one, but there they disappear with the interface.
+func (m *TunMode) teardown(ctx context.Context, device TunDevice, cancel context.CancelFunc) (closed bool, err error) {
+	orphaned := false
+	if m.systemRoutes != nil {
+		err := m.systemRoutes.Remove(ctx)
+		if orphaned = errors.Is(err, platform.ErrTUNHelperUnavailable); err != nil && !orphaned {
+			return false, err
+		}
+	}
+	cancel()
+	err = device.Close()
+	if orphaned {
+		// Only the recovery journal is left to clear.
+		err = errors.Join(err, m.systemRoutes.Remove(ctx))
+	}
+	return true, err
 }

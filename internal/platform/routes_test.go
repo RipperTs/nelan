@@ -439,3 +439,33 @@ func TestRoutesSupported(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutesRemoveReportsMissingHelper(t *testing.T) {
+	backend := &fakeRoutesBackend{failRemove: map[string]error{}}
+	journal := filepath.Join(t.TempDir(), "tun-routes.json")
+	routes, err := openRoutes(journal, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/25"), netip.MustParsePrefix("198.51.100.0/24")}
+	if err := routes.Install(t.Context(), "utun9", prefixes); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range prefixes {
+		backend.failRemove[prefix.String()] = fmt.Errorf("%w：测试", ErrTUNHelperUnavailable)
+	}
+	if err := routes.Remove(t.Context()); !errors.Is(err, ErrTUNHelperUnavailable) {
+		t.Fatalf("应保留助手不可用的原因，实际 %v", err)
+	}
+	if slices.ContainsFunc(backend.removes, func(route Route) bool { return route.Prefix == prefixes[1] }) {
+		t.Fatal("助手不可用时不应继续逐条重试")
+	}
+	// Closing the interface dropped its routes.
+	backend.routes = nil
+	if err := routes.Remove(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("路由消失后应清除恢复日志")
+	}
+}

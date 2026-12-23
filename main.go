@@ -25,6 +25,14 @@ import (
 )
 
 func main() {
+	// On macOS a copy of nelan runs as root to serve TUN requests only.
+	if handled, err := platform.RunTUNHelper(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if runMain() {
 		platform.ExitClean(0)
 	}
@@ -105,6 +113,7 @@ func runMain() bool {
 	if routes != nil {
 		options.TUN = app.NewTunMode(service.IPv4Routes, service.DialTUNContext, nil)
 		options.TUN.WithRoutes(routes)
+		options.TUN.WithAuthorizer(platform.AuthorizeTUN)
 		options.TUN.WithLogger(service.Logs())
 		if options.Proxy != nil {
 			app.LinkModes(options.Proxy, options.TUN)
@@ -124,6 +133,10 @@ func runMain() bool {
 	options.OnConfirmQuit = func() {
 		quitting.Store(true)
 		mygo.App.Quit()
+	}
+	if runtime.GOOS == "darwin" {
+		options.TUNHelperInstalled = platform.TUNHelperInstalled
+		options.UninstallTUNHelper = platform.UninstallTUNHelper
 	}
 	if platform.CanElevate() && !platform.IsElevated() {
 		options.RelaunchAsAdmin = func() error {

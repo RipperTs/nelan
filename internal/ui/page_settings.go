@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"nelan/internal/platform"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
 	"nelan/internal/updater"
@@ -131,6 +133,45 @@ func (w *workspace) renderSettingsPage() {
 	listenAddrErr := ui.NewSignal("")
 	socksPortErr := ui.NewSignal("")
 	healthIntervalErr := ui.NewSignal("")
+
+	tunHelperInstalled := ui.NewSignal(w.options.TUNHelperInstalled != nil && w.options.TUNHelperInstalled())
+	tunHelperBusy := ui.NewSignal(false)
+	alive := true
+	ui.OnCleanup(func() { alive = false })
+	removeTUNHelper := func() {
+		if tunHelperBusy.Peek() || w.options.UninstallTUNHelper == nil {
+			return
+		}
+		if w.tunOn.Peek() || w.tunBusy.Peek() {
+			kit.ToastError(c, "请先关闭 TUN 模式，再移除网络助手")
+			return
+		}
+		tunHelperBusy.Set(true)
+		uninstall, installed := w.options.UninstallTUNHelper, w.options.TUNHelperInstalled
+		go func() {
+			ctx, cancel := context.WithTimeout(w.ctx, 2*time.Minute)
+			defer cancel()
+			err := uninstall(ctx)
+			remains := installed != nil && installed()
+			c.Post(func() {
+				if w.ctx.Err() != nil {
+					return
+				}
+				if alive {
+					tunHelperBusy.Set(false)
+					tunHelperInstalled.Set(remains)
+				}
+				switch {
+				case errors.Is(err, platform.ErrElevationCanceled):
+					kit.ToastInfo(c, err.Error())
+				case err != nil:
+					kit.ToastError(c, "移除 TUN 网络助手失败："+err.Error())
+				default:
+					kit.ToastSuccess(c, "TUN 网络助手已移除")
+				}
+			})
+		}()
+	}
 
 	var pendingTimer func()
 	pendingDirty := false
@@ -405,6 +446,27 @@ func (w *workspace) renderSettingsPage() {
 								}
 								kit.ToastSuccess(c, "SOCKS5 监听已恢复")
 							}),
+						)
+					})
+				})
+
+				ui.Show(tunHelperInstalled, func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+						ui.Divider()
+
+						renderSettingRow(
+							"TUN 网络助手",
+							"已安装，启用 TUN 模式时无需输入密码。移除后下次启用会重新安装",
+							nil,
+							func() {
+								kit.Button("移除",
+									kit.WithVariant(kit.ButtonSecondary),
+									kit.WithSize(kit.SizeSM),
+									kit.WithKey("btn-remove-tun-helper"),
+									kit.WithLoading(tunHelperBusy),
+									kit.WithOnClick(removeTUNHelper),
+								)
+							},
 						)
 					})
 				})

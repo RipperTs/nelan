@@ -78,22 +78,16 @@ func darwinRoutePrefix(row *route.RouteMessage) netip.Prefix {
 }
 
 func (b routingTable) Install(ctx context.Context, entry Route) error {
-	return b.apply(ctx, "add", entry, true)
+	return b.apply(ctx, helperAdd, entry, true)
 }
 
 func (b routingTable) Remove(ctx context.Context, entry Route) error {
-	return b.apply(ctx, "delete", entry, false)
+	return b.apply(ctx, helperDelete, entry, false)
 }
 
 func (b routingTable) apply(ctx context.Context, action string, entry Route, wantPresent bool) error {
-	kind, destination := "-net", entry.Prefix.String()
-	if entry.Prefix.IsSingleIP() {
-		kind, destination = "-host", entry.Prefix.Addr().String()
-	}
-	cmd := exec.CommandContext(ctx, "/sbin/route", "-n", action, kind, destination, "-interface", entry.Interface)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("系统路由命令失败：%w（%s）", err, strings.TrimSpace(string(output)))
+	if err := changeRoute(ctx, action, entry); err != nil {
+		return err
 	}
 	// route can report a routing socket error while returning status zero.
 	current, err := b.Lookup(ctx, entry.Prefix)
@@ -101,7 +95,20 @@ func (b routingTable) apply(ctx context.Context, action string, entry Route, wan
 		return err
 	}
 	if slices.Contains(current, entry) != wantPresent {
-		return fmt.Errorf("系统路由表未应用变更，请确认管理员权限（%s）", strings.TrimSpace(string(output)))
+		return fmt.Errorf("系统路由表未应用变更（%s）", entry.Prefix)
+	}
+	return nil
+}
+
+// runRouteCommand changes the routing table and needs root.
+func runRouteCommand(ctx context.Context, action string, entry Route) error {
+	kind, destination := "-net", entry.Prefix.String()
+	if entry.Prefix.IsSingleIP() {
+		kind, destination = "-host", entry.Prefix.Addr().String()
+	}
+	cmd := exec.CommandContext(ctx, "/sbin/route", "-n", action, kind, destination, "-interface", entry.Interface)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("系统路由命令失败：%w（%s）", err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }

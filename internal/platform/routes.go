@@ -155,6 +155,7 @@ func (r *Routes) restore(ctx context.Context) error {
 		}
 	}
 	var failed []string
+	var helperErr error
 	for _, written := range journal.Written {
 		existing, err := r.backend.Lookup(ctx, written.Prefix)
 		if err != nil {
@@ -168,7 +169,14 @@ func (r *Routes) restore(ctx context.Context) error {
 			return r.backend.Remove(ctx, written)
 		}); err != nil {
 			failed = append(failed, fmt.Sprintf("移除路由 %s：%v", written.Prefix, err))
+			if errors.Is(err, ErrTUNHelperUnavailable) {
+				helperErr = err // The remaining routes would fail the same way.
+				break
+			}
 		}
+	}
+	if helperErr != nil {
+		return fmt.Errorf("移除 TUN 路由失败，日志已保留，下次启动会重试：%w", helperErr)
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("移除 TUN 路由失败（%s），日志已保留，下次启动会重试", strings.Join(failed, "；"))

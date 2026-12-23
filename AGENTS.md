@@ -30,6 +30,9 @@
   - 基于 `sing-tun`（`MTU=1400`，虚拟接口前缀 `198.18.0.1/30`）+ gVisor IPv4 TCP 协议栈，仅承载 TCP。
   - Windows 创建 TUN 网卡后、安装路由前必须先通过 `netsh` 清除网卡 DNS（`clearInterfaceDNS`），避免将查询指向无监听器的虚拟地址。
 - **`internal/platform`**：
+  - macOS 的 TUN 特权操作只能经 `tunhelper_darwin.go` 的 root 助手执行：`AuthorizeTUN` 首次弹出系统密码框，将 nelan 自身复制到 `/Library/PrivilegedHelperTools` 并注册 launchd 按需任务，之后经 Unix socket 收发请求并传回 utun 描述符。主程序不得以 root 运行，助手不得新增通用命令执行能力，且 `main` 必须最先调用 `RunTUNHelper`。以 root 运行程序文件前必须先复制到仅 root 可写的目录并校验 SHA-256；助手文件与套接字按用户 ID 区分；`helperMaxAddresses` 限制可接管的地址总量，不得放宽到能覆盖全部 IPv4；关闭 TUN 不得请求授权。
+  - 已安装的助手不随应用更新；改动助手的请求格式或行为时必须递增 `tunHelperVersion`（用户会再输入一次密码）。
+  - 真机验证 macOS TUN 全流程：先在 nelan 中启用一次 TUN 以安装助手，再运行 `NELAN_TEST_TUN=1 go test -count=1 -run TestInstalledHelper -v ./internal/tun`。
   - 修改系统代理或路由前必须先写入预写式恢复日志（`system-proxy.json`、`tun-routes.json`），以便正常关闭或崩溃重启后自动还原。
   - 严格非破坏性：发现第三方代理、PAC 脚本或冲突路由时直接拒绝接管并保留原设置。
 - **`internal/network` 与 `internal/app`**：

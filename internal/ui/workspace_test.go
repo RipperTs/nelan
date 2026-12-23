@@ -21,6 +21,7 @@ import (
 	"nelan/internal/vpn"
 	"nelan/internal/network"
 	"nelan/internal/routing"
+	"nelan/internal/platform"
 	"nelan/internal/store"
 	"nelan/internal/tun"
 	"nelan/internal/ui/kit"
@@ -1093,6 +1094,94 @@ func TestHomeTUNPermissionShowsElevateBannerAndRelaunches(t *testing.T) {
 		t.Fatalf("expected elevation banner hidden after dismiss, texts=%v", tt.Texts())
 	}
 
+	assertCleanUI(t, tt)
+}
+
+func TestSettingsRemovesTUNHelper(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	var installed atomic.Bool
+	installed.Store(true)
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{
+		TUNHelperInstalled: installed.Load,
+		UninstallTUNHelper: func(context.Context) error {
+			installed.Store(false)
+			return nil
+		},
+	}), 1080, 900)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("TUN 网络助手") {
+		t.Fatalf("expected the helper row, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("移除"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !tt.HasText("TUN 网络助手已移除") || tt.HasText("已安装，启用 TUN 模式时无需输入密码。移除后下次启用会重新安装") {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for removal, texts=%v", tt.Texts())
+		}
+		tt.Advance(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	assertCleanUI(t, tt)
+}
+
+func TestHomeTUNAuthorizationCanceled(t *testing.T) {
+	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	tunMode := app.NewTunMode(
+		func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")} },
+		func(context.Context, string, string) (net.Conn, error) { return nil, os.ErrInvalid },
+		func(context.Context, []netip.Prefix, tun.Dial) (app.TunDevice, error) {
+			t.Error("取消授权后不应创建网卡")
+			return nil, os.ErrPermission
+		},
+	)
+	settings := &blockingSystemProxy{started: make(chan struct{}, 1), release: make(chan struct{})}
+	close(settings.release)
+	proxyMode := app.NewProxyMode(settings, nil)
+	app.LinkModes(proxyMode, tunMode)
+	if err := proxyMode.Set(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	defer proxyMode.Close(context.Background())
+	tunMode.WithAuthorizer(func(context.Context) error {
+		if !proxyMode.Active() {
+			t.Error("输入密码期间系统代理应保持可用")
+		}
+		return platform.ErrElevationCanceled
+	})
+
+	tt := ui.NewTester(View(svc, "127.0.0.1:1080", NetworkOptions{TUN: tunMode, Proxy: proxyMode}), 1080, 700)
+	if err := tt.Click("TUN 模式"); err != nil {
+		t.Fatalf("click TUN switch: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !tt.HasText(platform.ErrElevationCanceled.Error()) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for cancel notice, texts=%v", tt.Texts())
+		}
+		tt.Advance(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	if tt.HasText("以管理员身份重启") {
+		t.Fatalf("did not expect the relaunch banner, texts=%v", tt.Texts())
+	}
+	if !proxyMode.Active() {
+		t.Fatal("取消授权后系统代理应保持开启")
+	}
 	assertCleanUI(t, tt)
 }
 

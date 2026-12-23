@@ -250,6 +250,10 @@ type NetworkOptions struct {
 	Controller      *Controller
 	OnConfirmQuit   func()
 	RelaunchAsAdmin func() error
+
+	// Set on macOS, where the first use of TUN installs a root helper.
+	TUNHelperInstalled func() bool
+	UninstallTUNHelper func(context.Context) error
 }
 
 type workspace struct {
@@ -934,11 +938,16 @@ func (w *workspace) toggleTUN() {
 	w.tunBusy.Set(true)
 	c := ui.Current()
 	go func() {
-		ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
+		// macOS asks for a password here, so leave time to type it.
+		ctx, cancel := context.WithTimeout(w.ctx, 2*time.Minute)
 		defer cancel()
 		wasProxyActive := enabled && w.options.Proxy != nil && w.options.Proxy.Active()
 		var err error
-		if wasProxyActive {
+		if enabled {
+			// Keep the system proxy working while the password dialog is open.
+			err = w.options.TUN.Authorize(ctx)
+		}
+		if err == nil && wasProxyActive {
 			if proxyErr := w.options.Proxy.Set(ctx, false); proxyErr != nil {
 				err = fmt.Errorf("关闭系统代理失败，未启用 TUN：%w", proxyErr)
 			}
@@ -961,7 +970,11 @@ func (w *workspace) toggleTUN() {
 			w.tunOn.Set(tunActive)
 			w.tunBusy.Set(false)
 			if err != nil {
-				if enabled && (errors.Is(err, tun.ErrPermission) || errors.Is(err, os.ErrPermission)) {
+				if errors.Is(err, platform.ErrElevationCanceled) {
+					kit.ToastInfo(c, err.Error())
+					return
+				}
+				if enabled && w.options.RelaunchAsAdmin != nil && (errors.Is(err, tun.ErrPermission) || errors.Is(err, os.ErrPermission)) {
 					w.tunNeedElevate.Set(true)
 				}
 				kit.ToastError(c, err.Error())

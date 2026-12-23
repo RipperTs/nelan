@@ -14,11 +14,10 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/mythologyli/sing-tun"
-	"github.com/sagernet/sing/common/logger"
 	"github.com/sagernet/sing/common/metadata"
 
 	"nelan/internal/network"
+	"nelan/internal/platform"
 )
 
 // Dial opens the target connection for a TUN-originated connection. It has the
@@ -28,7 +27,7 @@ type Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 const (
 	interfaceName = "nelan"
-	mtu           = 1400
+	mtu           = platform.TUNMTU
 )
 
 // ErrPermission reports that the current process lacks OS privileges required
@@ -36,7 +35,7 @@ const (
 var ErrPermission = errors.New("需要管理员权限")
 
 // interfacePrefix reserves addresses for the virtual interface itself.
-var interfacePrefix = netip.MustParsePrefix("198.18.0.1/30")
+var interfacePrefix = platform.TUNPrefix
 
 // InterfaceAddress identifies the virtual interface to the gateway dialer.
 func InterfaceAddress() netip.Addr { return interfacePrefix.Addr() }
@@ -56,7 +55,8 @@ type Tunnel struct {
 // packet stack. Connections to destinations inside routes are passed to dial
 // until Close. Cancelling ctx closes the tunnel as well.
 //
-// Start requires permission to create a virtual interface. The caller installs
+// Start requires permission to create a virtual interface: an elevated process
+// on Windows, a prior platform.AuthorizeTUN on macOS. The caller installs
 // resource routes on InterfaceName and keeps gateway traffic on the physical
 // interface.
 func Start(ctx context.Context, routes []netip.Prefix, dial Dial) (*Tunnel, error) {
@@ -72,14 +72,7 @@ func Start(ctx context.Context, routes []netip.Prefix, dial Dial) (*Tunnel, erro
 	if err := checkRoutes(routes); err != nil {
 		return nil, err
 	}
-	name := tun.CalculateInterfaceName(interfaceName)
-	rawTun, err := tun.New(tun.Options{
-		Name:         name,
-		MTU:          mtu,
-		Inet4Address: []netip.Prefix{interfacePrefix},
-		AutoRoute:    false,
-		Logger:       logger.NOP(),
-	})
+	rawTun, name, err := createDevice()
 	if err != nil {
 		return nil, wrapCreateError(name, err)
 	}
