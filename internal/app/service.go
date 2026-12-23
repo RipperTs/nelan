@@ -83,6 +83,7 @@ type connection struct {
 	resume     []byte
 	passphrase string
 	expiring   bool
+	zones      map[string]*profileZone // of the last session; kept while it is renewed
 }
 
 type Service struct {
@@ -100,6 +101,8 @@ type Service struct {
 	connections  map[string]*connection
 	routes       *routing.Snapshot
 	internal     *internalNames
+	generation   uint64
+	tunHosts     map[netip.Addr][]string // names that TUN connections may stand for
 	conflict     *routing.Conflict
 	flows        map[*flow]struct{}
 	activeFlows  atomic.Int64
@@ -702,6 +705,7 @@ func (s *Service) rebuildLocked() {
 	}
 	s.routes = routing.NewSnapshot(profiles, choices)
 	s.internal = s.buildInternalNamesLocked()
+	s.generation++
 	if s.conflict != nil {
 		prevTarget := s.conflict.Target
 		var conflict *routing.Conflict

@@ -37,11 +37,12 @@ const (
 	tunHelperServe     = "serve"
 	tunHelperInstall   = "install"
 	tunHelperUninstall = "uninstall"
+	tunHelperCleanup   = "cleanup"
 
 	// tunHelperVersion identifies the requests and behavior of the helper. App
 	// updates keep using the installed copy; raise this when they need a new
 	// one, which asks for the password once more.
-	tunHelperVersion = 2
+	tunHelperVersion = 3
 
 	helperOpen   = "open"
 	helperAdd    = "add"
@@ -65,6 +66,8 @@ const (
 // installing or updating one never breaks another.
 type helperFiles struct {
 	label, binary, plist, socket string
+	// A second job runs once at startup and undoes what a power failure left.
+	cleanupLabel, cleanupPlist string
 }
 
 func helperFilesFor(uid int) helperFiles {
@@ -74,6 +77,9 @@ func helperFilesFor(uid int) helperFiles {
 		binary: "/Library/PrivilegedHelperTools/" + label,
 		plist:  "/Library/LaunchDaemons/" + label + ".plist",
 		socket: "/var/run/" + label + ".sock",
+
+		cleanupLabel: label + ".cleanup",
+		cleanupPlist: "/Library/LaunchDaemons/" + label + ".cleanup.plist",
 	}
 }
 
@@ -144,6 +150,31 @@ const tunHelperPlistFormat = `<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 `
+
+const tunHelperCleanupPlistFormat = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>%[2]s</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>top.voemp.nelan</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%[3]s</string>
+		<string>` + tunHelperFlag + `</string>
+		<string>` + tunHelperCleanup + `</string>
+		<string>%[1]d</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+`
+
+func (f helperFiles) cleanupPlistContent(owner int) string {
+	return fmt.Sprintf(tunHelperCleanupPlistFormat, owner, f.cleanupLabel, f.binary)
+}
 
 func (f helperFiles) plistContent(owner int) string {
 	return fmt.Sprintf(tunHelperPlistFormat, owner, f.label, f.binary, f.socket)
@@ -424,6 +455,8 @@ func RunTUNHelper(args []string) (bool, error) {
 		return true, installTUNHelper(owner)
 	case tunHelperUninstall:
 		return true, uninstallTUNHelper(owner)
+	case tunHelperCleanup:
+		return true, removeStaleResolvers(owner)
 	}
 	return true, errors.New("不支持的 TUN 网络助手操作")
 }
@@ -469,14 +502,26 @@ func installTUNHelper(owner int) error {
 	if err := installFile(files.plist, 0644, strings.NewReader(files.plistContent(owner))); err != nil {
 		return err
 	}
+	if err := installFile(files.cleanupPlist, 0644, strings.NewReader(files.cleanupPlistContent(owner))); err != nil {
+		return err
+	}
+	if err := loadJob(files.cleanupLabel, files.cleanupPlist); err != nil {
+		return err
+	}
+	return loadJob(files.label, files.plist)
+}
+
+// loadJob replaces a loaded version of the job.
+func loadJob(label, plist string) error {
 	// Fails when no earlier version is loaded.
-	_ = launchctl("bootout", "system/"+files.label)
-	if err := launchctl("enable", "system/"+files.label); err != nil {
+	_ = launchctl("bootout", "system/"+label)
+	if err := launchctl("enable", "system/"+label); err != nil {
 		return err
 	}
 	// bootout may still be finishing, which fails bootstrap for a moment.
 	for attempt := 0; ; attempt++ {
-		if err = launchctl("bootstrap", "system", files.plist); err == nil || attempt == 20 {
+		err := launchctl("bootstrap", "system", plist)
+		if err == nil || attempt == 20 {
 			return err
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -490,11 +535,12 @@ func uninstallTUNHelper(owner int) error {
 	files := helperFilesFor(owner)
 	// Fails when the job is not loaded; the files go either way.
 	_ = launchctl("bootout", "system/"+files.label)
+	_ = launchctl("bootout", "system/"+files.cleanupLabel)
 	var failed []error
 	if err := setSystemResolvers(owner, nil, 0); err != nil {
 		failed = append(failed, err)
 	}
-	for _, path := range []string{files.plist, files.binary, files.socket} {
+	for _, path := range []string{files.plist, files.cleanupPlist, files.binary, files.socket} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			failed = append(failed, err)
 		}

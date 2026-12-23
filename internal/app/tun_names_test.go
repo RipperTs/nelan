@@ -13,25 +13,28 @@ import (
 	"time"
 
 	"nelan/internal/app"
+	"nelan/internal/platform"
 	"nelan/internal/store"
 	"nelan/internal/tun"
 )
 
 type fakeNames struct {
-	mu     sync.Mutex
-	zones  []string
-	port   int
-	err    error
-	notify chan struct{}
+	mu        sync.Mutex
+	zones     []string
+	port      int
+	bypass    []string
+	err       error
+	removeErr error
+	notify    chan struct{}
 }
 
-func (f *fakeNames) Apply(_ context.Context, zones []string, port int) error {
+func (f *fakeNames) Apply(_ context.Context, settings platform.NameSettings) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
 	}
-	f.zones, f.port = slices.Clone(zones), port
+	f.zones, f.port, f.bypass = slices.Clone(settings.Zones), settings.Port, slices.Clone(settings.Bypass)
 	f.signal()
 	return nil
 }
@@ -39,7 +42,10 @@ func (f *fakeNames) Apply(_ context.Context, zones []string, port int) error {
 func (f *fakeNames) Remove(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.zones, f.port = nil, 0
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	f.zones, f.port, f.bypass = nil, 0, nil
 	f.signal()
 	return nil
 }
@@ -55,6 +61,29 @@ func (f *fakeNames) state() ([]string, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.zones, f.port
+}
+
+func newFakeNames() *fakeNames { return &fakeNames{notify: make(chan struct{}, 1)} }
+
+func (f *fakeNames) fail(removeErr error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removeErr = removeErr
+}
+
+func (f *fakeNames) bypassed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bypass
+}
+
+// resolver asks the DNS server the system was pointed to.
+func (f *fakeNames) resolver() *net.Resolver {
+	_, port := f.state()
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	}}
 }
 
 func (f *fakeNames) wait(t *testing.T, want ...string) {
@@ -93,10 +122,7 @@ func TestTunModeResolvesInternalNames(t *testing.T) {
 	if !slices.Equal(zones, []string{"example.com"}) || port == 0 {
 		t.Fatalf("applied %v on port %d", zones, port)
 	}
-	resolver := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var dialer net.Dialer
-		return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	}}
+	resolver := names.resolver()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	// Only the address inside the TUN routes is useful.

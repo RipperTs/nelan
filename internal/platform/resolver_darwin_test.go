@@ -113,7 +113,7 @@ func TestNamesRepairAndRemove(t *testing.T) {
 	ctx := t.Context()
 	apply := func(want int) {
 		t.Helper()
-		if err := names.Apply(ctx, []string{"example.org", "example.com"}, 5300); err != nil {
+		if err := names.Apply(ctx, NameSettings{Zones: []string{"example.org", "example.com"}, Port: 5300}); err != nil {
 			t.Fatal(err)
 		}
 		if calls != want {
@@ -146,18 +146,48 @@ func TestResolversServed(t *testing.T) {
 	}
 	defer listener.Close()
 	dir := t.TempDir()
-	names := namesState{dir: dir, owner: 501}
-	if names.resolversServed() {
+	if resolversServed(dir, 501) {
 		t.Fatal("没有解析配置时不应视为正在使用")
 	}
 	if err := replaceResolvers(dir, 501, []string{"example.com"}, listener.Addr().(*net.TCPAddr).Port); err != nil {
 		t.Fatal(err)
 	}
-	if !names.resolversServed() {
+	if !resolversServed(dir, 501) {
 		t.Fatal("端口有服务时应视为正在使用")
 	}
 	listener.Close()
-	if names.resolversServed() {
+	if resolversServed(dir, 501) {
 		t.Fatal("端口无服务时应视为残留")
 	}
+}
+
+func TestNamesLeavesOneConflictingZone(t *testing.T) {
+	dir := t.TempDir()
+	foreign := "nameserver 192.0.2.1\n"
+	if err := os.WriteFile(filepath.Join(dir, "example.org"), []byte(foreign), 0644); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	backend := newFakeBypass()
+	names := &Names{namesState{dir: dir, owner: 501, resolvers: func(zones []string, port int) error {
+		calls++
+		return replaceResolvers(dir, 501, zones, port)
+	}, bypass: bypassList{backend: backend, journalPath: filepath.Join(t.TempDir(), "names.json")}}}
+	settings := NameSettings{
+		Zones: []string{"example.com", "example.org"}, Port: 5300,
+		Bypass: []string{"example.com", "*.example.com", "oa.example.org", "*.oa.example.org"},
+	}
+	for range 2 {
+		var conflict *ZoneConflictError
+		if err := names.Apply(t.Context(), settings); !errors.As(err, &conflict) || !slices.Equal(conflict.Zones, []string{"example.org"}) {
+			t.Fatalf("应只报告冲突的域名，实际 %v", err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("冲突不应导致反复改写，助手被调用 %d 次", calls)
+	}
+	if readZone(t, dir, "example.com") != resolverContent(501, 5300) || readZone(t, dir, "example.org") != foreign {
+		t.Fatal("应接管其余域名并保留其他软件的配置")
+	}
+	assertLists(t, backend, map[string][]string{"Ethernet": {"example.com", "*.example.com"}})
 }

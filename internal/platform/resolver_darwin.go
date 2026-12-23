@@ -3,10 +3,12 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"nelan/internal/routing"
 )
@@ -64,6 +66,48 @@ func ownResolvers(dir string, owner int) ([]string, error) {
 		}
 	}
 	return zones, nil
+}
+
+// foreignResolvers returns those of zones that something else has a file for.
+func foreignResolvers(dir string, owner int, zones []string) []string {
+	var foreign []string
+	for _, zone := range zones {
+		path := filepath.Join(dir, zone)
+		info, err := os.Lstat(path)
+		if err != nil {
+			continue
+		}
+		if info.Mode().IsRegular() {
+			if data, err := os.ReadFile(path); err == nil && strings.HasPrefix(string(data), resolverMark(owner)) {
+				continue
+			}
+		}
+		foreign = append(foreign, zone)
+	}
+	return foreign
+}
+
+// resolversServed reports whether something still answers on the port that
+// nelan's files in dir name, which is not so after a crash.
+func resolversServed(dir string, owner int) bool {
+	own, err := ownResolvers(dir, owner)
+	if err != nil || len(own) == 0 {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, own[0]))
+	if err != nil {
+		return false
+	}
+	_, port, found := strings.Cut(strings.TrimSpace(string(data)), "\nport ")
+	if !found {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", port), time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 // replaceResolvers makes zones the only ones nelan has in dir for owner. Files
@@ -126,4 +170,14 @@ func setSystemResolvers(owner int, zones []string, port int) error {
 	_ = exec.Command("/usr/bin/dscacheutil", "-flushcache").Run()
 	_ = exec.Command("/usr/bin/killall", "-HUP", "mDNSResponder").Run()
 	return nil
+}
+
+// removeStaleResolvers undoes what a power failure left: no helper process saw
+// its connection end, and the files outlive a restart. It needs root.
+func removeStaleResolvers(owner int) error {
+	own, err := ownResolvers(resolverDir, owner)
+	if err != nil || len(own) == 0 || resolversServed(resolverDir, owner) {
+		return err
+	}
+	return setSystemResolvers(owner, nil, 0)
 }

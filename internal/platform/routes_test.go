@@ -469,3 +469,36 @@ func TestRoutesRemoveReportsMissingHelper(t *testing.T) {
 		t.Fatal("路由消失后应清除恢复日志")
 	}
 }
+
+func TestAddKeepsForeignRoutesAndIsUndone(t *testing.T) {
+	foreign := Route{Prefix: netip.MustParsePrefix("10.2.0.5/32"), Interface: "en0"}
+	r, backend, journalPath := newFakeRoutes(t, []Route{foreign})
+	ctx := t.Context()
+	prefix := netip.MustParsePrefix
+	if err := r.Install(ctx, "utun9", []netip.Prefix{prefix("10.1.0.0/24")}); err != nil {
+		t.Fatal(err)
+	}
+	backend.failInstall = map[string]error{"10.3.0.0/24": errors.New("denied")}
+	backend.onInstall = func(route Route) {
+		if data, err := os.ReadFile(journalPath); err != nil || !strings.Contains(string(data), route.Prefix.String()) {
+			t.Errorf("安装 %s 前必须先写日志", route.Prefix)
+		}
+	}
+	wanted := []netip.Prefix{prefix("10.2.0.5/32"), prefix("10.3.0.0/24"), prefix("10.4.0.5/32"), prefix("10.1.0.0/24")}
+	added, err := r.Add(ctx, "utun9", wanted)
+	if err == nil || !strings.Contains(err.Error(), "en0") || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("应报告无法添加的路由，实际 %v", err)
+	}
+	if want := []netip.Prefix{prefix("10.4.0.5/32"), prefix("10.1.0.0/24")}; !slices.Equal(added, want) {
+		t.Fatalf("新增 %v，预期 %v", added, want)
+	}
+	if _, err := r.Add(ctx, "utun8", wanted); err == nil {
+		t.Fatal("日志属于其他接口时应拒绝")
+	}
+	if err := r.Remove(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(backend.routes, []Route{foreign}) {
+		t.Fatalf("还原后剩余 %v", backend.routes)
+	}
+}

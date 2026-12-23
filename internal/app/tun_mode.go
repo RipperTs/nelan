@@ -12,6 +12,9 @@ import (
 	"nelan/internal/tun"
 )
 
+// tunStopTimeout bounds undoing the name settings, and then the routes.
+const tunStopTimeout = 10 * time.Second
+
 type tunContextError struct {
 	msg string
 	err error
@@ -68,6 +71,7 @@ type TunMode struct {
 	nameManager  NameManager
 	nameSource   NameSource
 	names        *tunNames
+	router       *tunRouter
 	tunnel       TunDevice
 	cancel       context.CancelFunc
 	logs         *LogStore
@@ -170,9 +174,10 @@ func (m *TunMode) Set(ctx context.Context, enabled bool) error {
 		}
 	}
 	m.tunnel, m.cancel = device, cancel
+	m.router = newTunRouter(device, m.systemRoutes, routes, m.logs)
 	m.logs.Addf(LogInfo, "TUN 已启用（接口 %s，%d 条路由）", device.InterfaceName(), len(routes))
 	if m.nameManager != nil {
-		if m.names, err = startTunNames(ctx, m.nameManager, m.nameSource, routes, m.logs); err != nil {
+		if m.names, err = startTunNames(ctx, m.nameManager, m.nameSource, m.router, m.logs); err != nil {
 			return fmt.Errorf("TUN 已启用，但内网域名暂时无法解析：%w", err)
 		}
 	}
@@ -238,29 +243,44 @@ func (m *TunMode) Close(ctx context.Context) error {
 	return m.stop(ctx)
 }
 
+// stop returns an error only when TUN is still running or its device failed to
+// close. Name settings that could not be undone are logged: callers would take
+// the error for TUN still being on, and the next start undoes them.
 func (m *TunMode) stop(ctx context.Context) error {
 	if m.tunnel == nil {
 		return nil
 	}
-	var namesErr error
+	// Each step gets its own time, so a slow one cannot fail the next. They
+	// undo system settings and must not be cut short.
+	ctx = context.WithoutCancel(ctx)
 	if m.names != nil {
-		if namesErr = m.names.stop(ctx); namesErr != nil {
-			m.logs.Addf(LogWarn, "%v，下次启动会重试", namesErr)
+		namesCtx, cancel := context.WithTimeout(ctx, tunStopTimeout)
+		if err := m.names.stop(namesCtx); err != nil {
+			m.logs.Addf(LogWarn, "%v，下次启用 TUN 或启动 nelan 时会重试", err)
 		}
+		cancel()
 		m.names = nil
 	}
-	closed, err := m.teardown(ctx, m.tunnel, m.cancel)
+	routesCtx, cancel := context.WithTimeout(ctx, tunStopTimeout)
+	defer cancel()
+	closed, err := m.teardown(routesCtx, m.tunnel, m.cancel)
 	if !closed {
 		m.logs.Addf(LogError, "移除 TUN 系统路由失败：%v", err)
+		if m.nameManager != nil && m.router != nil && !m.closed {
+			// TUN goes on, so internal names have to work as well.
+			namesCtx, cancel := context.WithTimeout(ctx, tunStopTimeout)
+			defer cancel()
+			m.names, _ = startTunNames(namesCtx, m.nameManager, m.nameSource, m.router, m.logs)
+		}
 		return fmt.Errorf("移除 TUN 系统路由失败，TUN 仍保持运行：%w", err)
 	}
-	m.tunnel, m.cancel = nil, nil
+	m.tunnel, m.cancel, m.router = nil, nil, nil
 	if err != nil {
 		m.logs.Addf(LogWarn, "关闭 TUN 设备时出现错误：%v", err)
 	} else {
 		m.logs.Add(LogInfo, "TUN 已关闭")
 	}
-	return errors.Join(err, namesErr)
+	return err
 }
 
 // teardown removes the system routes and then closes device. It reports false

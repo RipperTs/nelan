@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -17,6 +18,15 @@ type fakeBypass struct {
 	writeErr error
 	refuses  string // a service that cannot be changed
 	onWrite  func()
+	location string
+}
+
+func bypassEntries(zones []string) []string {
+	var entries []string
+	for _, zone := range zones {
+		entries = append(entries, zone, "*."+zone)
+	}
+	return entries
 }
 
 func newFakeBypass() *fakeBypass {
@@ -24,6 +34,10 @@ func newFakeBypass() *fakeBypass {
 		enabled: map[string]bool{"Wi-Fi": true, "Ethernet": true, "Old": false},
 		lists:   map[string][]string{"Wi-Fi": {"*.local", "10.0.0.0/8"}, "Ethernet": nil, "Old": {"localhost"}},
 	}
+}
+
+func (f *fakeBypass) Location(context.Context) (string, error) {
+	return cmp.Or(f.location, "Automatic"), nil
 }
 
 func (f *fakeBypass) Services(context.Context) (map[string]bool, error) {
@@ -186,6 +200,9 @@ func TestNetworksetupBypassReads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if location, err := backend.Location(t.Context()); err != nil || location == "" {
+		t.Fatalf("当前位置 %q, %v", location, err)
+	}
 	if _, _, err := backend.Effective(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -199,12 +216,45 @@ func TestNamesIgnoresServicesNotInUse(t *testing.T) {
 			dir: t.TempDir(), owner: 501, resolvers: func([]string, int) error { return nil },
 			bypass: bypassList{backend: backend, journalPath: filepath.Join(t.TempDir(), "names.json")},
 		}}
-		if err := names.Apply(t.Context(), []string{"example.com"}, 5300); (err != nil) != wantErr {
+		if err := names.Apply(t.Context(), NameSettings{Zones: []string{"example.com"}, Bypass: bypassEntries([]string{"example.com"}), Port: 5300}); (err != nil) != wantErr {
 			t.Errorf("%s 拒绝写入时返回 %v", refuses, err)
 		}
 		if err := names.Remove(t.Context()); err != nil {
 			t.Errorf("%s 拒绝写入后无法还原：%v", refuses, err)
 		}
 		assertLists(t, backend, map[string][]string{"Wi-Fi": {"*.local", "10.0.0.0/8"}, "Ethernet": nil})
+	}
+}
+
+func TestBypassListRestoresEachLocation(t *testing.T) {
+	backend := newFakeBypass()
+	list := &bypassList{backend: backend, journalPath: filepath.Join(t.TempDir(), "names.json")}
+	ctx := t.Context()
+	wanted := []string{"example.com"}
+	backend.location = "Office"
+	if err := list.sync(ctx, wanted); err != nil {
+		t.Fatal(err)
+	}
+	office := backend.lists
+	// The other location has a service of the same name with its own list.
+	backend.location, backend.lists = "Home", map[string][]string{"Wi-Fi": {"localhost"}}
+	if err := list.sync(ctx, wanted); err != nil {
+		t.Fatal(err)
+	}
+	if err := list.sync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertLists(t, backend, map[string][]string{"Wi-Fi": {"localhost"}, "Ethernet": nil})
+	writes := backend.writes
+	if err := list.sync(ctx, nil); err != nil || backend.writes != writes {
+		t.Fatalf("其他位置的条目不应影响当前位置：%v", err)
+	}
+	backend.location, backend.lists = "Office", office
+	if err := list.sync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertLists(t, backend, map[string][]string{"Wi-Fi": {"*.local", "10.0.0.0/8"}, "Ethernet": nil})
+	if _, err := os.Stat(list.journalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("全部还原后应删除日志：%v", err)
 	}
 }

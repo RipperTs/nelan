@@ -179,7 +179,7 @@ func TestConnHandlerDialsDestination(t *testing.T) {
 		return echoPipe(t), nil
 	}
 	h := &connHandler{
-		routes:          []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")},
+		routes:          &routeSet{prefixes: []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")}},
 		interfacePrefix: interfacePrefix,
 		dial:            dial,
 	}
@@ -216,7 +216,7 @@ func TestConnHandlerRejectsOutsideRoute(t *testing.T) {
 		return nil, errors.New("must not dial")
 	}
 	h := &connHandler{
-		routes:          []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")},
+		routes:          &routeSet{prefixes: []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")}},
 		interfacePrefix: interfacePrefix,
 		dial:            dial,
 	}
@@ -240,7 +240,7 @@ func TestConnHandlerRejectsInterfaceAddress(t *testing.T) {
 		return nil, errors.New("must not dial")
 	}
 	h := &connHandler{
-		routes:          []netip.Prefix{netip.MustParsePrefix("198.18.0.0/24")},
+		routes:          &routeSet{prefixes: []netip.Prefix{netip.MustParsePrefix("198.18.0.0/24")}},
 		interfacePrefix: interfacePrefix,
 		dial:            dial,
 	}
@@ -265,7 +265,7 @@ func TestConnHandlerCancelClosesConnection(t *testing.T) {
 		return echoPipe(t), nil
 	}
 	h := &connHandler{
-		routes:          []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")},
+		routes:          &routeSet{prefixes: []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")}},
 		interfacePrefix: interfacePrefix,
 		dial:            dial,
 	}

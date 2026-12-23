@@ -239,8 +239,8 @@ func (s *Service) attemptLogin(ctx context.Context, profile store.Profile, curre
 		}
 		if !(renewing && autoReconnect) {
 			current.cancel()
-		}
-		s.rebuildLocked()
+			s.rebuildLocked()
+		} // Otherwise replaceSession goes on; internal names must not flicker.
 		if !renewing {
 			s.logs.Addf(LogError, "接入点「%s」登录失败：%s", profile.Name, problem)
 		}

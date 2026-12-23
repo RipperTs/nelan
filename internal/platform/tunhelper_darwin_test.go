@@ -256,6 +256,29 @@ func TestTUNHelperPlist(t *testing.T) {
 	}
 }
 
+func TestTUNHelperCleanupPlist(t *testing.T) {
+	files := helperFilesFor(501)
+	path := filepath.Join(t.TempDir(), "cleanup.plist")
+	if err := os.WriteFile(path, []byte(files.cleanupPlistContent(501)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("plist 无效：%v（%s）", err, output)
+	}
+	var plist struct {
+		Label            string
+		ProgramArguments []string
+		RunAtLoad        bool
+	}
+	if err := json.Unmarshal(output, &plist); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(plist.ProgramArguments, " "); plist.Label != files.cleanupLabel || plist.Label == files.label || !plist.RunAtLoad || got != files.binary+" --tun-helper cleanup 501" {
+		t.Fatalf("开机清理任务不正确：%+v", plist)
+	}
+}
+
 func TestAuthorizeErrorRecognizesCancel(t *testing.T) {
 	failed := errors.New("exit status 1")
 	if err := authorizeError(t.Context(), failed, "0:1: execution error: 用户已取消。 (-128)\n"); !errors.Is(err, ErrElevationCanceled) {

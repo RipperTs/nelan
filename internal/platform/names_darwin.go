@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,59 +31,43 @@ func openNames(journalPath string) (*Names, error) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if n.resolversServed() {
+	if resolversServed(n.dir, n.owner) {
 		// Another instance with its own configuration is using them.
 		return n, n.bypass.sync(ctx, nil)
 	}
 	return n, n.remove(ctx)
 }
 
-// resolversServed reports whether something still answers on the port that
-// nelan's files name, which is not so after a crash.
-func (n *namesState) resolversServed() bool {
-	own, err := ownResolvers(n.dir, n.owner)
-	if err != nil || len(own) == 0 {
-		return false
-	}
-	data, err := os.ReadFile(filepath.Join(n.dir, own[0]))
-	if err != nil {
-		return false
-	}
-	_, port, found := strings.Cut(strings.TrimSpace(string(data)), "\nport ")
-	if !found {
-		return false
-	}
-	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", port), time.Second)
-	if err != nil {
-		return false
-	}
-	conn.Close()
-	return true
-}
-
-func (n *namesState) apply(ctx context.Context, zones []string, port int) error {
+func (n *namesState) apply(ctx context.Context, settings NameSettings) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	zones = slices.Compact(slices.Sorted(slices.Values(zones)))
-	if !n.resolversMatch(zones, port) {
-		if err := n.resolvers(zones, port); err != nil {
+	zones := slices.Compact(slices.Sorted(slices.Values(settings.Zones)))
+	foreign := foreignResolvers(n.dir, n.owner, zones)
+	zones = slices.DeleteFunc(zones, func(zone string) bool { return slices.Contains(foreign, zone) })
+	if !n.resolversMatch(zones, settings.Port) {
+		if err := n.resolvers(zones, settings.Port); err != nil {
 			return fmt.Errorf("设置内网域名解析失败：%w", err)
 		}
 	}
-	entries := bypassEntries(zones)
-	if slices.Equal(entries, n.bypassed) && n.bypass.intact(ctx, entries) {
-		return nil
+	entries := slices.DeleteFunc(slices.Clone(settings.Bypass), func(entry string) bool {
+		host := strings.TrimPrefix(entry, "*.")
+		return slices.ContainsFunc(foreign, func(zone string) bool { return host == zone || strings.HasSuffix(host, "."+zone) })
+	})
+	if !slices.Equal(entries, n.bypassed) || !n.bypass.intact(ctx, entries) {
+		n.bypassed = nil
+		// Services of other software may refuse changes, which matters only when
+		// their settings are the ones in use.
+		if err := n.bypass.sync(ctx, entries); err != nil && !n.bypass.intact(ctx, entries) {
+			return fmt.Errorf("设置代理忽略列表失败：%w", err)
+		}
+		n.bypassed = entries
 	}
-	n.bypassed = nil
-	// Services of other software may refuse changes, which matters only when
-	// their settings are the ones in use.
-	if err := n.bypass.sync(ctx, entries); err != nil && !n.bypass.intact(ctx, entries) {
-		return fmt.Errorf("设置代理忽略列表失败：%w", err)
+	if len(foreign) > 0 {
+		return &ZoneConflictError{Zones: foreign}
 	}
-	n.bypassed = entries
 	return nil
 }
 

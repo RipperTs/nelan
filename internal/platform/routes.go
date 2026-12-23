@@ -125,6 +125,59 @@ func (r *Routes) Install(ctx context.Context, interfaceName string, prefixes []n
 	return nil
 }
 
+// Add routes more prefixes to interfaceName while the routes of Install are in
+// use. Unlike Install it skips a prefix that already has another route, or that
+// fails, and reports it in err. added holds the prefixes that now reach the
+// interface; Remove deletes them too.
+func (r *Routes) Add(ctx context.Context, interfaceName string, prefixes []netip.Prefix) (added []netip.Prefix, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	routes, err := planRoutes(interfaceName, prefixes)
+	if err != nil {
+		return nil, err
+	}
+	journal, found, err := readRoutesJournal(r.journalPath)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		journal = routesJournal{Version: journalVersion, Interface: interfaceName}
+	} else if journal.Version != journalVersion || journal.Interface != interfaceName {
+		return nil, fmt.Errorf("路由恢复日志 %s 属于其他接口，未做改动", r.journalPath)
+	}
+	var failed []error
+	for _, route := range routes {
+		existing, err := r.backend.Lookup(ctx, route.Prefix)
+		if err != nil {
+			failed = append(failed, fmt.Errorf("读取前缀 %s 的现有路由失败：%w", route.Prefix, err))
+			continue
+		}
+		if i := slices.IndexFunc(existing, func(cur Route) bool { return cur != route }); i >= 0 {
+			failed = append(failed, fmt.Errorf("%s 已有路由（接口 %q，下一跳 %s），已保留原路由", route.Prefix, existing[i].Interface, describeGateway(existing[i].Gateway)))
+			continue
+		}
+		if len(existing) == 0 {
+			if !slices.Contains(journal.Written, route) {
+				journal.Written = append(journal.Written, route)
+				if err := writeRoutesJournal(r.journalPath, journal); err != nil {
+					return added, errors.Join(append(failed, fmt.Errorf("写入路由恢复日志失败：%w", err))...)
+				}
+			}
+			if err := retryWrite(ctx, func(ctx context.Context) error {
+				return r.backend.Install(ctx, route)
+			}); err != nil {
+				failed = append(failed, fmt.Errorf("安装路由 %s 失败：%w", route.Prefix, err))
+				if ctx.Err() != nil || errors.Is(err, ErrTUNHelperUnavailable) {
+					break // The remaining routes would fail the same way.
+				}
+				continue
+			}
+		}
+		added = append(added, route.Prefix)
+	}
+	return added, errors.Join(failed...)
+}
+
 // Remove deletes the routes a previous Install wrote. A route the user or
 // another program changed or already removed is left alone. Safe to call
 // when the routes were never installed; a failed removal keeps the journal

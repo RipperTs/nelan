@@ -24,9 +24,13 @@ type dnsGateway struct {
 	lookups *atomic.Int64
 	dialed  chan string
 	err     error
+	// published are the hosts the gateway lists with addresses.
+	published map[string][]netip.Addr
+	noDNS     bool
 }
 
-func (g dnsGateway) InternalHosts() []string { return nil }
+func (g dnsGateway) PublishedHosts() map[string][]netip.Addr { return g.published }
+func (g dnsGateway) HasDNS() bool                            { return !g.noDNS }
 
 func (g dnsGateway) LookupInternal(_ context.Context, host string) ([]netip.Addr, error) {
 	g.lookups.Add(1)
@@ -79,12 +83,20 @@ func officeGateway() dnsGateway {
 	}
 }
 
+func zoneNames(service *app.Service) []string {
+	var names []string
+	for _, zone := range service.InternalZones() {
+		names = append(names, zone.Name)
+	}
+	return names
+}
+
 func TestUnmatchedNamesUseGatewayDNS(t *testing.T) {
 	gateway := officeGateway()
 	service := openDNSGateway(t, gateway)
 	ctx := t.Context()
 
-	if got := service.InternalZones(); !slices.Equal(got, []string{"example.com"}) {
+	if got := zoneNames(service); !slices.Equal(got, []string{"example.com"}) {
 		t.Fatalf("InternalZones = %v", got)
 	}
 	dial := func(address, want string) {

@@ -45,6 +45,7 @@ type Tunnel struct {
 	name   string
 	tun    io.ReadWriteCloser
 	stack  *packetStack
+	routes *routeSet
 	cancel context.CancelFunc
 
 	closeOnce sync.Once
@@ -84,13 +85,14 @@ func Start(ctx context.Context, routes []netip.Prefix, dial Dial) (*Tunnel, erro
 
 func newTunnel(ctx context.Context, device io.ReadWriteCloser, name string, prefix netip.Prefix, routes []netip.Prefix, dial Dial) (*Tunnel, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	handler := &connHandler{routes: slices.Clone(routes), interfacePrefix: prefix, dial: dial}
+	accepted := &routeSet{prefixes: slices.Clone(routes)}
+	handler := &connHandler{routes: accepted, interfacePrefix: prefix, dial: dial}
 	packets, err := newPacketStack(ctx, cancel, device, handler)
 	if err != nil {
 		cancel()
 		return nil, errors.Join(err, device.Close())
 	}
-	tunnel := &Tunnel{name: name, tun: device, stack: packets, cancel: cancel}
+	tunnel := &Tunnel{name: name, tun: device, stack: packets, routes: accepted, cancel: cancel}
 	go func() {
 		<-ctx.Done()
 		_ = tunnel.Close()
@@ -101,6 +103,16 @@ func newTunnel(ctx context.Context, device io.ReadWriteCloser, name string, pref
 // InterfaceName is the system interface Start created. The platform layer
 // installs the route CIDRs on it.
 func (t *Tunnel) InterfaceName() string { return t.name }
+
+// AddRoutes accepts connections to more destinations. The caller installs the
+// system routes.
+func (t *Tunnel) AddRoutes(routes []netip.Prefix) error {
+	if err := checkRoutes(routes); err != nil {
+		return err
+	}
+	t.routes.add(routes)
+	return nil
+}
 
 // Close stops the data plane and releases the interface. In-flight connections
 // are dropped with the tunnel. Close is safe to call more than once; every
@@ -173,7 +185,7 @@ func checkRoutes(routes []netip.Prefix) error {
 // connHandler adapts the sing-tun handler to Dial. The system stack delivers
 // accepted TCP connections here with the original packet's addresses.
 type connHandler struct {
-	routes          []netip.Prefix
+	routes          *routeSet
 	interfacePrefix netip.Prefix
 	dial            Dial
 }
@@ -184,7 +196,7 @@ func (h *connHandler) NewConnection(ctx context.Context, conn net.Conn, metadata
 	if h.interfacePrefix.Contains(destination.Addr) {
 		return fmt.Errorf("tun: destination %s is the tun interface address", destination)
 	}
-	if !h.routed(destination.Addr) {
+	if !h.routes.contains(destination.Addr) {
 		return fmt.Errorf("tun: destination %s is outside the tun routes", destination)
 	}
 	target, err := h.dial(ctx, "tcp", destination.String())
@@ -202,11 +214,23 @@ func (h *connHandler) NewConnection(ctx context.Context, conn net.Conn, metadata
 	return nil
 }
 
-func (h *connHandler) routed(addr netip.Addr) bool {
-	for _, route := range h.routes {
-		if route.Contains(addr) {
-			return true
+type routeSet struct {
+	mu       sync.RWMutex
+	prefixes []netip.Prefix
+}
+
+func (r *routeSet) add(prefixes []netip.Prefix) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, prefix := range prefixes {
+		if !slices.Contains(r.prefixes, prefix) {
+			r.prefixes = append(r.prefixes, prefix)
 		}
 	}
-	return false
+}
+
+func (r *routeSet) contains(addr netip.Addr) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.ContainsFunc(r.prefixes, func(prefix netip.Prefix) bool { return prefix.Contains(addr) })
 }

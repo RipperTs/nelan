@@ -24,9 +24,29 @@ func (s *Service) DialSOCKSContext(ctx context.Context, network, address string)
 }
 
 // DialTUNContext strictly forwards matched enabled apps through the tunnel
-// and rejects unmatched traffic with routing.ErrUnmatched.
+// and rejects unmatched traffic with routing.ErrUnmatched. An address no app
+// publishes is matched again by the names it was resolved from.
 func (s *Service) DialTUNContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return s.dialTunnelOnly(ctx, "TUN", network, address)
+	conn, err := s.dialTunnel(ctx, "TUN", "", network, address)
+	if !errors.Is(err, routing.ErrUnmatched) {
+		return conn, err
+	}
+	target, parseErr := routing.ParseTarget(network, address)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	if ip, parseErr := netip.ParseAddr(target.Host); parseErr == nil {
+		for _, host := range s.tunHostsOf(ip) {
+			named := target
+			named.Host = host
+			conn, err := s.dialTunnel(ctx, "TUN", "", network, named.Address())
+			if !errors.Is(err, routing.ErrUnmatched) {
+				return conn, err
+			}
+		}
+	}
+	s.logs.Addf(LogWarn, "[分流] TUN -> 未匹配已拒绝 %s", target.Address())
+	return nil, err
 }
 
 // dialTunnelResolved matches the target as given first. Gateways often publish
@@ -42,11 +62,7 @@ func (s *Service) dialTunnelResolved(ctx context.Context, source, network, addre
 	if parseErr != nil {
 		return nil, nil, parseErr
 	}
-	addresses, lookupErr := s.LookupInternal(ctx, target.Host)
-	var dnsErr *net.DNSError
-	if lookupErr != nil && !(errors.As(lookupErr, &dnsErr) && dnsErr.IsNotFound) {
-		s.logs.Addf(LogWarn, "[分流] %s -> 内网解析失败 %s：%v", source, target.Host, lookupErr)
-	}
+	addresses, _ := s.LookupInternal(ctx, target.Host) // Logs failures.
 	for _, ip := range addresses {
 		literal := target
 		literal.Host = ip.String()

@@ -69,7 +69,7 @@ func newPacketStack(ctx context.Context, cancel context.CancelFunc, device io.Re
 	forward := tcp.NewForwarder(ip, 0, 128, func(r *tcp.ForwarderRequest) {
 		id := r.ID()
 		dst := metadata.SocksaddrFromNet(&net.TCPAddr{IP: net.IP(id.LocalAddress.AsSlice()), Port: int(id.LocalPort)})
-		if !handler.routed(dst.Addr) || ctx.Err() != nil {
+		if !handler.routes.contains(dst.Addr) || ctx.Err() != nil {
 			r.Complete(true)
 			return
 		}

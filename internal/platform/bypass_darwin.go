@@ -18,6 +18,8 @@ import (
 
 type bypassBackend interface {
 	// Services returns every network service and whether it is enabled.
+	// Location names the current network location.
+	Location(ctx context.Context) (string, error)
 	Services(ctx context.Context) (map[string]bool, error)
 	Read(ctx context.Context, service string) ([]string, error)
 	Write(ctx context.Context, service string, entries []string) error
@@ -33,17 +35,15 @@ type bypassList struct {
 	journalPath string
 }
 
-type bypassJournal struct {
-	Version int                 `json:"version"`
-	Added   map[string][]string `json:"added"` // by network service
-}
+// bypassJournalVersion 2 tells network locations apart.
+const bypassJournalVersion = 2
 
-func bypassEntries(zones []string) []string {
-	entries := make([]string, 0, 2*len(zones))
-	for _, zone := range zones {
-		entries = append(entries, zone, "*."+zone)
-	}
-	return entries
+// bypassJournal records the entries nelan added, by network location and
+// service. macOS keeps separate settings per location, often for services of
+// the same name, and networksetup only reaches those of the current one.
+type bypassJournal struct {
+	Version   int                            `json:"version"`
+	Locations map[string]map[string][]string `json:"locations"`
 }
 
 func containsEntry(entries []string, entry string) bool {
@@ -60,45 +60,58 @@ func (b *bypassList) intact(ctx context.Context, wanted []string) bool {
 	return !proxied || !slices.ContainsFunc(wanted, func(entry string) bool { return !containsEntry(entries, entry) })
 }
 
-// sync makes wanted the entries nelan has in the lists. Entries of others keep
-// their place.
+// sync makes wanted the entries nelan has in the lists of the current network
+// location. Entries of others keep their place. What nelan added in another
+// location stays in the journal until sync runs while that one is current.
 func (b *bypassList) sync(ctx context.Context, wanted []string) error {
 	journal, err := b.readJournal()
 	if err != nil {
 		return err
 	}
-	if len(wanted) == 0 && len(journal.Added) == 0 {
+	if len(wanted) == 0 && len(journal.Locations) == 0 {
+		return nil
+	}
+	location, err := b.backend.Location(ctx)
+	if err != nil {
+		return err
+	}
+	if len(wanted) == 0 && len(journal.Locations[location]) == 0 {
 		return nil
 	}
 	services, err := b.backend.Services(ctx)
 	if err != nil {
 		return err
 	}
-	for name := range journal.Added {
+	if journal.Locations[location] == nil {
+		journal.Locations[location] = make(map[string][]string)
+	}
+	added := journal.Locations[location]
+	for name := range added {
 		if _, exists := services[name]; !exists {
-			delete(journal.Added, name)
+			delete(added, name)
 		}
 	}
 	var failed []error
 	for _, name := range slices.Sorted(maps.Keys(services)) {
-		if !services[name] && len(journal.Added[name]) == 0 {
+		if !services[name] && len(added[name]) == 0 {
 			continue
 		}
-		if err := b.syncService(ctx, &journal, name, wanted); err != nil {
+		if err := b.syncService(ctx, journal, added, name, wanted); err != nil {
 			failed = append(failed, fmt.Errorf("网络服务 %q：%w", name, err))
 		}
 	}
 	return errors.Join(append(failed, b.writeJournal(journal))...)
 }
 
-func (b *bypassList) syncService(ctx context.Context, journal *bypassJournal, name string, wanted []string) error {
+// syncService updates added, which is the part of journal for the location.
+func (b *bypassList) syncService(ctx context.Context, journal bypassJournal, added map[string][]string, name string, wanted []string) error {
 	current, err := b.backend.Read(ctx, name)
 	if err != nil {
 		return err
 	}
-	added := journal.Added[name]
+	ours := added[name]
 	next := slices.DeleteFunc(slices.Clone(current), func(entry string) bool {
-		return containsEntry(added, entry) && !containsEntry(wanted, entry)
+		return containsEntry(ours, entry) && !containsEntry(wanted, entry)
 	})
 	var missing []string
 	for _, entry := range wanted {
@@ -110,12 +123,12 @@ func (b *bypassList) syncService(ctx context.Context, journal *bypassJournal, na
 	if !slices.Equal(next, current) {
 		if len(missing) > 0 {
 			for _, entry := range missing {
-				if !containsEntry(added, entry) {
-					added = append(added, entry)
+				if !containsEntry(ours, entry) {
+					ours = append(ours, entry)
 				}
 			}
-			journal.Added[name] = added
-			if err := b.writeJournal(*journal); err != nil {
+			added[name] = ours
+			if err := b.writeJournal(journal); err != nil {
 				return err
 			}
 		}
@@ -125,20 +138,20 @@ func (b *bypassList) syncService(ctx context.Context, journal *bypassJournal, na
 			return err
 		}
 	}
-	added = slices.DeleteFunc(slices.Clone(added), func(entry string) bool { return !containsEntry(wanted, entry) })
-	if len(added) == 0 {
-		delete(journal.Added, name)
+	ours = slices.DeleteFunc(slices.Clone(ours), func(entry string) bool { return !containsEntry(wanted, entry) })
+	if len(ours) == 0 {
+		delete(added, name)
 	} else {
-		journal.Added[name] = added
+		added[name] = ours
 	}
 	return nil
 }
 
 func (b *bypassList) readJournal() (bypassJournal, error) {
-	journal := bypassJournal{Version: journalVersion}
+	journal := bypassJournal{Version: bypassJournalVersion}
 	data, err := os.ReadFile(b.journalPath)
 	if err == nil {
-		if err = json.Unmarshal(data, &journal); err == nil && journal.Version != journalVersion {
+		if err = json.Unmarshal(data, &journal); err == nil && journal.Version != bypassJournalVersion {
 			err = errors.New("版本不受支持")
 		}
 		if err != nil {
@@ -147,16 +160,17 @@ func (b *bypassList) readJournal() (bypassJournal, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return journal, fmt.Errorf("读取代理忽略列表恢复日志失败：%w", err)
 	}
-	if journal.Added == nil {
-		journal.Added = make(map[string][]string)
+	if journal.Locations == nil {
+		journal.Locations = make(map[string]map[string][]string)
 	}
 	return journal, nil
 }
 
 // writeJournal removes the file when nothing is left to restore.
 func (b *bypassList) writeJournal(journal bypassJournal) error {
+	maps.DeleteFunc(journal.Locations, func(_ string, added map[string][]string) bool { return len(added) == 0 })
 	var err error
-	if len(journal.Added) == 0 {
+	if len(journal.Locations) == 0 {
 		if err = os.Remove(b.journalPath); errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
@@ -173,6 +187,18 @@ func (b *bypassList) writeJournal(journal bypassJournal) error {
 }
 
 type networksetupBypass struct{}
+
+func (networksetupBypass) Location(ctx context.Context) (string, error) {
+	out, err := runNetworkSetup(ctx, "-getcurrentlocation")
+	if err != nil {
+		return "", fmt.Errorf("读取当前网络位置失败：%w", err)
+	}
+	location := strings.TrimSpace(out)
+	if location == "" {
+		return "", errors.New("无法识别当前网络位置")
+	}
+	return location, nil
+}
 
 func (networksetupBypass) Services(ctx context.Context) (map[string]bool, error) {
 	out, err := runNetworkSetup(ctx, "-listallnetworkservices")
