@@ -119,7 +119,7 @@ func TestTunModeResolvesInternalNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	zones, port := names.state()
-	if !slices.Equal(zones, []string{"example.com"}) || port == 0 {
+	if !slices.Equal(zones, []string{"example.com", "example.org"}) || port == 0 {
 		t.Fatalf("applied %v on port %d", zones, port)
 	}
 	resolver := names.resolver()
@@ -138,7 +138,7 @@ func TestTunModeResolvesInternalNames(t *testing.T) {
 	if err := service.Connect("A", ""); err != nil {
 		t.Fatal(err)
 	}
-	names.wait(t, "example.com")
+	names.wait(t, "example.com", "example.org")
 
 	if err := mode.Set(t.Context(), false); err != nil || mode.Active() || !device.closed {
 		t.Fatalf("stop: %v", err)

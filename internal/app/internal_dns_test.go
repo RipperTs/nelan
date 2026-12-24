@@ -96,7 +96,7 @@ func TestUnmatchedNamesUseGatewayDNS(t *testing.T) {
 	service := openDNSGateway(t, gateway)
 	ctx := t.Context()
 
-	if got := zoneNames(service); !slices.Equal(got, []string{"example.com"}) {
+	if got := zoneNames(service); !slices.Equal(got, []string{"example.com", "example.org"}) {
 		t.Fatalf("InternalZones = %v", got)
 	}
 	dial := func(address, want string) {
@@ -144,8 +144,9 @@ func TestDisabledDomainIsNotAnInternalZone(t *testing.T) {
 	if err := service.SetEnabled("A", "oa", false); err != nil {
 		t.Fatal(err)
 	}
-	if got := service.InternalZones(); len(got) != 0 {
-		t.Fatalf("InternalZones = %v, want none", got)
+	// Only the zone of the gateway itself stays.
+	if got := zoneNames(service); !slices.Equal(got, []string{"example.org"}) {
+		t.Fatalf("InternalZones = %v, want only the gateway's", got)
 	}
 }
 

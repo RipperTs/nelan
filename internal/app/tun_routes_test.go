@@ -182,7 +182,7 @@ func TestTunRoutesGatewaysConnectedLater(t *testing.T) {
 	names := newFakeNames()
 	_, routes := growingMode(t, service, names)
 	connect(t, service, "B")
-	names.wait(t, "example.com", "example.net")
+	names.wait(t, "example.com", "example.net", "example.org")
 	eventually(t, "routes of B", func() bool { return routes.has("10.2.0.0/24") })
 }
 
@@ -218,7 +218,7 @@ func TestBypassCoversOnlyZonesOfTheOrganization(t *testing.T) {
 	connect(t, service, "A")
 	names := newFakeNames()
 	growingMode(t, service, names)
-	want := []string{"example.com", "*.example.com", "*.lab.example.net", "scholar.google.com"}
+	want := []string{"example.com", "*.example.com", "*.lab.example.net", "example.org", "*.example.org", "scholar.google.com"}
 	eventually(t, "the whole internal zone", func() bool { return slices.Equal(names.bypassed(), want) })
 }
 
@@ -227,13 +227,13 @@ func TestPublishedHostsOfDisabledAppsAreLeftAlone(t *testing.T) {
 	gateway.published = map[string][]netip.Addr{"oa.example.com": {ip4("10.1.0.5")}, "git.example.net": {ip4("10.2.0.7")}}
 	service := openGateways(t, map[string]app.Session{"A": gateway})
 	connect(t, service, "A")
-	if got := zoneNames(service); !slices.Equal(got, []string{"example.com", "example.net"}) {
+	if got := zoneNames(service); !slices.Equal(got, []string{"example.com", "example.net", "example.org"}) {
 		t.Fatalf("zones = %v", got)
 	}
 	for _, step := range []struct {
 		disable string
 		want    []string
-	}{{"oa.example.com", []string{"example.net"}}, {"10.2.0.0", nil}} {
+	}{{"oa.example.com", []string{"example.net", "example.org"}}, {"10.2.0.0", []string{"example.org"}}} {
 		if err := service.SetEnabled("A", step.disable, false); err != nil {
 			t.Fatal(err)
 		}
@@ -303,7 +303,7 @@ func TestZonesStayWhileOneGatewayLogsInAgain(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	eventually(t, "the new login", func() bool { return asked.Load() == 2 })
-	if got := zoneNames(service); !slices.Equal(got, []string{"example.com", "example.net"}) {
+	if got := zoneNames(service); !slices.Equal(got, []string{"example.com", "example.net", "example.org"}) {
 		t.Fatalf("zones while A logs in again = %v", got)
 	}
 	// Unknown for now, not nonexistent.
@@ -319,7 +319,7 @@ func TestZonesStayWhileOneGatewayLogsInAgain(t *testing.T) {
 	if err := service.Disconnect("A", false); err != nil {
 		t.Fatal(err)
 	}
-	if got := zoneNames(service); !slices.Equal(got, []string{"example.net"}) {
+	if got := zoneNames(service); !slices.Equal(got, []string{"example.net", "example.org"}) {
 		t.Fatalf("zones after disconnecting A = %v", got)
 	}
 }
@@ -362,7 +362,7 @@ func TestTunStopFailures(t *testing.T) {
 	if err := mode.Set(t.Context(), false); !errors.Is(err, routes.removeErr) || !mode.Active() {
 		t.Fatalf("stop: %v", err)
 	}
-	if zones, port := names.state(); !slices.Equal(zones, []string{"example.com"}) || port == 0 {
+	if zones, port := names.state(); !slices.Equal(zones, []string{"example.com", "example.org"}) || port == 0 {
 		t.Fatalf("zones = %v, port %d after TUN stayed on", zones, port)
 	}
 

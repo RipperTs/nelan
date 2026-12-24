@@ -162,6 +162,11 @@ func (s *Service) profileZonesLocked(profile store.Profile, current *connection)
 		}
 		zone.owned = zone.owned || slices.ContainsFunc(addresses, isPrivateAddress)
 	}
+	if hasDNS {
+		// The gateway's DNS may know names of its own domain that no resource
+		// publishes.
+		add(gatewayHost(profile))
+	}
 	if zone := zones[routing.InternalZone(gatewayHost(profile))]; zone != nil {
 		zone.owned = true
 	}
