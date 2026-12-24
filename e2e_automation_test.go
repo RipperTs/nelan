@@ -382,7 +382,6 @@ func TestE2EAutomationLiveWindow(t *testing.T) {
 	cmd.Env = append(os.Environ(),
 		"MYGO_AUTOMATION="+sockPath,
 		"NELAN_CONFIG_DIR="+cfgDir,
-		"NELAN_DISABLE_AUTO_UPDATE=1",
 	)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("启动 %s 失败：%v", binPath, err)
@@ -1237,7 +1236,6 @@ func TestE2ECancelAutoLoginLiveWindow(t *testing.T) {
 		cmd.Env = append(os.Environ(),
 			"MYGO_AUTOMATION="+sockPath,
 			"NELAN_CONFIG_DIR="+cfgDir,
-			"NELAN_DISABLE_AUTO_UPDATE=1",
 		)
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("启动 %s 失败：%v", binPath, err)
@@ -1373,7 +1371,6 @@ func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
 	cmd := exec.Command(binPath)
 	cmd.Env = append(os.Environ(),
 		"NELAN_CONFIG_DIR="+cfgDir,
-		"NELAN_DISABLE_AUTO_UPDATE=1",
 		"NELAN_E2E_REQUEST_QUIT=1",
 		"MYGO_AUTOMATION="+sockPath,
 	)
@@ -1427,7 +1424,6 @@ func TestE2ECleanQuitExitsWithoutCrashOrHang(t *testing.T) {
 	cmd2 := exec.Command(binPath, "--wait-pid", strconv.Itoa(cmd.Process.Pid))
 	cmd2.Env = append(os.Environ(),
 		"NELAN_CONFIG_DIR="+cfgDir,
-		"NELAN_DISABLE_AUTO_UPDATE=1",
 		"MYGO_AUTOMATION="+sockPath2,
 	)
 	var outBuf2 bytes.Buffer

@@ -15,44 +15,7 @@ import (
 	"nelan/internal/platform"
 	"nelan/internal/store"
 	"nelan/internal/ui/kit"
-	"nelan/internal/updater"
 )
-
-type updateBtnPhase uint8
-
-const (
-	updatePhaseCheck updateBtnPhase = iota
-	updatePhaseChecking
-	updatePhaseDownload
-	updatePhaseDownloading
-	updatePhaseReady
-	updatePhaseInstalling
-)
-
-func updateButtonPhase(st updater.State) updateBtnPhase {
-	switch st.Status {
-	case updater.StatusChecking:
-		return updatePhaseChecking
-	case updater.StatusAvailable:
-		return updatePhaseDownload
-	case updater.StatusDownloading:
-		return updatePhaseDownloading
-	case updater.StatusReady:
-		return updatePhaseReady
-	case updater.StatusInstalling:
-		return updatePhaseInstalling
-	case updater.StatusError:
-		if st.Installed {
-			return updatePhaseReady
-		}
-		if st.LatestVersion != "" {
-			return updatePhaseDownload
-		}
-		return updatePhaseCheck
-	default:
-		return updatePhaseCheck
-	}
-}
 
 var thanksChevronRotateTransition = ui.Animate(&ui.Transition{
 	Animation: ui.Animation{Duration: kit.DurSelect, Ease: kit.EaseOut},
@@ -566,88 +529,21 @@ func (w *workspace) renderSettingsPage() {
 								style.TextColor(kit.Tokens.TextPrimary),
 								style.NoShrink(true),
 							).Label("nelan")
-							kit.Badge(func() string {
-								v := strings.TrimPrefix(strings.TrimSpace(w.updateState.Get().CurrentVersion), "v")
-								if v == "" {
-									v = updater.DefaultVersion
-								}
-								return "v" + v
-							}, kit.ToneAccent)
+							if w.options.Version != "" {
+								kit.Badge("v"+w.options.Version, kit.ToneAccent)
+							}
 						})
 						ui.Text("多接入点 aTrust / EasyConnect 桌面客户端").Style(kit.TextMuted)
 						ui.Text("开源协议 AGPL-3.0").Style(kit.TextCaption)
 					})
 					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
-						ui.DynamicOn(func() updateBtnPhase {
-							return updateButtonPhase(w.updateState.Get())
-						}, func(phase updateBtnPhase) {
-							switch phase {
-							case updatePhaseChecking:
-								kit.Button("检查中…",
-									kit.WithVariant(kit.ButtonSecondary),
-									kit.WithSize(kit.SizeSM),
-									kit.WithLoading(true),
-									kit.WithKey("btn-check-update"),
-								)
-							case updatePhaseDownload:
-								kit.Button(func() string {
-									return "下载更新 v" + w.updateState.Get().LatestVersion
-								},
-									kit.WithVariant(kit.ButtonPrimary),
-									kit.WithSize(kit.SizeSM),
-									kit.WithIcon(kit.IconDownload),
-									kit.WithKey("btn-check-update"),
-									kit.WithOnClick(func() {
-										w.startDownloadUpdate(c)
-									}),
-								)
-							case updatePhaseDownloading:
-								kit.Button(func() string {
-									return fmt.Sprintf("下载中 %d%%", clampPercent(w.updateState.Get().Progress))
-								},
-									kit.WithVariant(kit.ButtonSoftAccent),
-									kit.WithSize(kit.SizeSM),
-									kit.WithLoading(true),
-									kit.WithKey("btn-check-update"),
-									kit.WithStyle(style.FontFeatures("tnum")),
-								)
-							case updatePhaseReady:
-								kit.Button("安装并重启",
-									kit.WithVariant(kit.ButtonPrimary),
-									kit.WithSize(kit.SizeSM),
-									kit.WithIcon(kit.IconRefresh),
-									kit.WithKey("btn-check-update"),
-									kit.WithOnClick(func() {
-										w.startInstallUpdate(c)
-									}),
-								)
-							case updatePhaseInstalling:
-								kit.Button("正在重启…",
-									kit.WithVariant(kit.ButtonPrimary),
-									kit.WithSize(kit.SizeSM),
-									kit.WithLoading(true),
-									kit.WithKey("btn-check-update"),
-								)
-							default:
-								kit.Button("检查更新",
-									kit.WithVariant(kit.ButtonSecondary),
-									kit.WithSize(kit.SizeSM),
-									kit.WithIcon(kit.IconRefresh),
-									kit.WithKey("btn-check-update"),
-									kit.WithDisabled(w.options.Updater == nil),
-									kit.WithOnClick(func() {
-										w.startCheckUpdate(c)
-									}),
-								)
-							}
-						})
 						kit.Button("访问开源仓库",
 							kit.WithVariant(kit.ButtonSecondary),
 							kit.WithSize(kit.SizeSM),
 							kit.WithIcon(kit.IconExternalLink),
 							kit.WithKey("btn-open-repo"),
 							kit.WithOnClick(func() {
-								c.OpenURL("https://github.com/Voemp/nelan")
+								c.OpenURL("https://github.com/RipperTs/nelan")
 							}),
 						)
 					})

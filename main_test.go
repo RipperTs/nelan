@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -33,7 +32,6 @@ import (
 	"nelan/internal/tun"
 	"nelan/internal/ui"
 	"nelan/internal/ui/kit"
-	"nelan/internal/updater"
 )
 
 type memSecrets struct {
@@ -1179,19 +1177,16 @@ func TestSettingsPageSOCKSManagerAndAbout(t *testing.T) {
 		t.Fatalf("SOCKSManager 地址 = %q, want %q", socksMgr.Address(), wantAddr)
 	}
 
-	// Scroll down to About card, verify Export Config is gone and Check Update is shown, then open repo URL
+	// Scroll down to About card, verify Export Config is gone, then open repo URL
 	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 500)
 	tt.Frame()
 	if tt.HasText("导出配置") {
 		t.Fatalf("设置关于区域不应再显示「导出配置」按钮：%v", tt.Texts())
 	}
-	if !tt.HasText("检查更新") {
-		t.Fatalf("设置关于区域缺少「检查更新」按钮：%v", tt.Texts())
-	}
 	if err := tt.Click("访问开源仓库"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(tt.OpenedURLs(), "https://github.com/Voemp/nelan") {
+	if !slices.Contains(tt.OpenedURLs(), "https://github.com/RipperTs/nelan") {
 		t.Fatalf("未打开开源仓库链接：%v", tt.OpenedURLs())
 	}
 
@@ -2173,11 +2168,11 @@ func TestPageHeadersAligned(t *testing.T) {
 				checkCtrl(ctrl)
 			}
 			if pg.nav == "设置" {
-				if r, ok := tt.Find("检查更新"); !ok || r.Y+r.H > mainCard.Y+mainCard.H {
+				if r, ok := tt.Find("访问开源仓库"); !ok || r.Y+r.H > mainCard.Y+mainCard.H {
 					tt.Scroll(ui.Point{X: mainCard.X + mainCard.W/2, Y: mainCard.Y + mainCard.H/2}, 0, 500)
 					tt.Frame()
 				}
-				checkCtrl("检查更新")
+				checkCtrl("访问开源仓库")
 			}
 		}
 	}
@@ -3679,141 +3674,6 @@ func TestAutoLoginRaceAndQueuedProfileChallengeModal(t *testing.T) {
 	if got1, got2 := <-p1Answer, <-p2Answer; got1 != "111222" || got2 != "333444" {
 		t.Fatalf("answers = (%q, %q), want (111222, 333444)", got1, got2)
 	}
-
-	assertCleanUI(t, tt)
-}
-
-type fakeUpdaterBackend struct {
-	enabled  bool
-	checkFn  func(context.Context) (*updater.Release, error)
-	relaunch func()
-}
-
-func (f *fakeUpdaterBackend) Enabled() bool { return f.enabled }
-func (f *fakeUpdaterBackend) Check(ctx context.Context) (*updater.Release, error) {
-	return f.checkFn(ctx)
-}
-func (f *fakeUpdaterBackend) Relaunch() {
-	if f.relaunch != nil {
-		f.relaunch()
-	}
-}
-
-func TestInAppUpdateTitlebarBadgeAndAboutButton(t *testing.T) {
-	service, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer service.Close()
-
-	firstChunkSent := make(chan struct{})
-	continueDownload := make(chan struct{})
-	var closeFirstOnce sync.Once
-	var installCalled, relaunchCalled atomic.Bool
-
-	mgr := updater.NewManager(updater.Options{
-		CurrentVersion: "0.1.0",
-		Backend: &fakeUpdaterBackend{
-			enabled: true,
-			checkFn: func(context.Context) (*updater.Release, error) {
-				return &updater.Release{
-					Version: "v9.9.0",
-					Notes:   "Mock release v9.9.0",
-					Date:    time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC),
-					Install: func(_ context.Context, progress func(downloaded, total int64)) error {
-						installCalled.Store(true)
-						progress(32*1024, 64*1024)
-						closeFirstOnce.Do(func() { close(firstChunkSent) })
-						select {
-						case <-continueDownload:
-						case <-time.After(5 * time.Second):
-						}
-						progress(64*1024, 64*1024)
-						return nil
-					},
-				}, nil
-			},
-		},
-		OnRelaunch: func() {
-			relaunchCalled.Store(true)
-		},
-	})
-
-	tt := ui.NewTester(workspace.View(service, network.DefaultSOCKSAddress, workspace.NetworkOptions{
-		Updater: mgr,
-	}), 1080, 700)
-	defer tt.Close()
-
-	// 1. Titlebar badge is hidden initially; Settings About shows "检查更新" and no "导出配置".
-	if tt.HasText("发现新版本") {
-		t.Fatalf("初始状态不应显示标题栏更新提示：%v", tt.Texts())
-	}
-	if err := tt.Click("设置"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 500)
-	tt.Frame()
-	if tt.HasText("导出配置") {
-		t.Fatalf("设置关于卡片不应再存在「导出配置」：%v", tt.Texts())
-	}
-	if !tt.HasText("检查更新") {
-		t.Fatalf("设置关于卡片缺少「检查更新」按钮：%v", tt.Texts())
-	}
-
-	// 2. Click "检查更新" -> wait for StatusAvailable -> titlebar badge appears and About button morphs.
-	if err := tt.Click("检查更新"); err != nil {
-		t.Fatal(err)
-	}
-	waitUntil(t, tt, "update available on badge and about button", func() bool {
-		return tt.HasText("发现新版本 v9.9.0 · 点击下载") && tt.HasText("下载更新 v9.9.0")
-	})
-
-	// Verify macOS traffic lights clearance on titlebar badge.
-	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 68, Bottom: 22})
-	tt.Frame()
-	if badgeRect, ok := tt.Find("发现新版本 v9.9.0 · 点击下载"); !ok || badgeRect.X < 76 {
-		t.Fatalf("macOS 下标题栏更新 badge 应避开红绿灯 (X >= 76): ok=%v rect=%+v", ok, badgeRect)
-	}
-	tt.SetTitleBar(ui.TitleBar{})
-	tt.Frame()
-
-	// 3. Click titlebar badge to start download -> observe live progress on BOTH badge and About button.
-	if err := tt.Click("发现新版本 v9.9.0 · 点击下载"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-firstChunkSent:
-	case <-time.After(3 * time.Second):
-		t.Fatal("等待触发首次下载进度回调超时")
-	}
-
-	hasTextPrefix := func(prefix string) bool {
-		for _, txt := range tt.Texts() {
-			if strings.HasPrefix(txt, prefix) && strings.HasSuffix(txt, "%") {
-				return true
-			}
-		}
-		return false
-	}
-	waitUntil(t, tt, "downloading progress visible on badge and button", func() bool {
-		return hasTextPrefix("正在下载更新 ") && hasTextPrefix("下载中 ")
-	})
-	tt.Advance(50 * time.Millisecond)
-
-	// Let download finish -> StatusReady.
-	close(continueDownload)
-	waitUntil(t, tt, "update ready on badge and about button", func() bool {
-		return tt.HasText("更新已就绪 · 点击安装重启") && tt.HasText("安装并重启")
-	})
-
-	// 4. Click titlebar badge -> Install and OnRelaunch invoked.
-	if err := tt.Click("更新已就绪 · 点击安装重启"); err != nil {
-		t.Fatal(err)
-	}
-	waitUntil(t, tt, "relaunch hook invoked", func() bool {
-		return installCalled.Load() && relaunchCalled.Load()
-	})
 
 	assertCleanUI(t, tt)
 }

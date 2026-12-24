@@ -18,31 +18,13 @@ nelan 将多接入点连接、分流控制、覆写导出和运行观测集中�
 - **IPv4 TCP TUN 模式**。基于 `sing-tun` 与 gVisor 用户态协议栈为已启用应用安装 IPv4 路由并转发 TCP 流量，默认 `MTU=1400`，虚拟接口前缀为 `198.18.0.1/30`。macOS 上同时接管内网域名的解析，并让这些域名绕过其他软件的系统代理，可与 Clash 等共用；运行期间新连接的接入点与仅按域名下发的应用会自动补充路由。
 - **Clash 与 Mihomo 覆写生成**。在 **覆写** 页生成 YAML 覆写片段、JS 覆写脚本与 Mihomo Rule-Provider 规则集，并内置 **路由诊断** 测试任意域名、IP 或端口的命中结果。
 - **分流日志与托盘驻留**。在 **日志** 页记录系统代理、SOCKS5 与 TUN 的 `[分流]` 转发、直连与拦截结果，支持按级别和关键字筛选。关闭主窗口后，应用可驻留系统托盘运行。
-- **签名自动更新**。使用 MyGo 官方 `mygo.Updater` 执行 Ed25519 + ML-DSA-65（FIPS 204）混合后量子签名校验与 bsdiff 增量更新（混合后量子签名校验适用于通过 `mygo.Updater` 触发的应用内更新），在标题栏与 **设置** 页展示进度并在重启后生效。
 
 ## 安装
 
-推荐从 [GitHub Releases](https://github.com/Voemp/nelan/releases/latest) 获取官方预构建安装包，或运行对应平台的一键安装脚本。
+从 [GitHub Releases](https://github.com/RipperTs/nelan/releases/latest) 下载对应平台的安装包。应用不会自动更新，新版本请到 Releases 页面下载后覆盖安装。
 
-### Windows
-
-在 PowerShell 中运行安装脚本，脚本会按 CPU 架构下载安装程序、校验 `SHA256SUMS` 并完成当前用户安装。
-
-```powershell
-irm https://github.com/Voemp/nelan/releases/latest/download/install.ps1 | iex
-```
-
-你也可以从 Releases 页面手动下载 `nelan-setup-<version>-amd64.exe` 或 `nelan-setup-<version>-arm64.exe`。安装程序默认写入 `%LOCALAPPDATA%\Programs\nelan`，不需要管理员权限，支持后续应用内自动更新。
-
-### macOS
-
-在终端运行安装脚本，脚本会按架构下载更新归档、使用内置公钥校验 Ed25519 签名并安装到 `/Applications` 或 `~/Applications`。
-
-```sh
-curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | sh
-```
-
-你也可以从 Releases 页面手动下载对应架构的 `nelan-<version>-arm64.dmg` 或 `nelan-<version>-amd64.dmg`。
+- **Windows**：下载 `nelan-setup-<version>-amd64.exe` 或 `nelan-setup-<version>-arm64.exe` 并运行。安装程序默认写入 `%LOCALAPPDATA%\Programs\nelan`，不需要管理员权限。
+- **macOS**：下载对应架构的 `nelan-<version>-arm64.dmg` 或 `nelan-<version>-amd64.dmg`，打开后将 nelan 拖入「应用程序」。
 
 ## 快速上手
 
@@ -111,15 +93,12 @@ go test -tags e2e -v .
 
 ### 常用环境变量
 
-以下环境变量用于本地调试、测试隔离和发布签名。
+以下环境变量用于本地调试和测试隔离。
 
 | 变量 | 用途 |
 | :--- | :--- |
 | `NELAN_CONFIG_DIR` | 指定独立的配置与恢复日志目录，用于隔离真实用户配置 |
-| `NELAN_DISABLE_AUTO_UPDATE` | 设为 `1` 时跳过启动静默更新检查 |
 | `NELAN_SCREENSHOT_DIR` | 运行 `-tags e2e` 测试时导出窗口截图的目标目录 |
-| `MYGO_UPDATER_PRIVATE_KEY` | 发布构建时用于签名更新归档与生成增量补丁的 Ed25519 私钥 |
-| `MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65` | 发布构建时用于附加 FIPS 204 混合后量子签名的 ML-DSA-65 私钥 |
 
 ## 项目结构
 
@@ -128,7 +107,7 @@ go test -tags e2e -v .
 ```text
 .
 ├── main.go                 # 进程入口、窗口配置、托盘与生命周期接线
-├── mygo.json               # MyGo 应用元数据、许可证与签名更新配置
+├── mygo.json               # MyGo 应用元数据、版本与许可证
 ├── resources/icon.png      # Windows / Linux 应用图标（32-bit RGBA 圆角 PNG）
 ├── packaging/macos/        # macOS 应用图标（带标准留白的 .icns）
 ├── internal/
@@ -140,8 +119,7 @@ go test -tags e2e -v .
 │   ├── routing/            # 应用规则编译、目标匹配与多接入点冲突检测
 │   ├── store/              # 原子配置持久化与系统密钥库封装
 │   ├── tun/                # sing-tun 虚拟网卡与 gVisor IPv4 TCP 协议栈
-│   ├── ui/                 # MyGo 原生界面与 kit 组件库
-│   └── updater/            # 基于官方 mygo.Updater 的应用内更新状态机
+│   └── ui/                 # MyGo 原生界面与 kit 组件库
 └── docs/banner.png         # README 顶部横幅
 ```
 
@@ -159,4 +137,4 @@ nelan 采用 [GNU Affero General Public License v3.0](LICENSE) 开源许可。
 
 ## 社区
 
-项目也在 [LINUX DO](https://linux.do/) 社区分享与交流，欢迎前往反馈使用体验或通过 [GitHub Issues](https://github.com/Voemp/nelan/issues) 提交问题与建议。
+项目也在 [LINUX DO](https://linux.do/) 社区分享与交流，欢迎前往反馈使用体验或通过 [GitHub Issues](https://github.com/RipperTs/nelan/issues) 提交问题与建议。

@@ -22,7 +22,6 @@ import (
 	"nelan/internal/store"
 	"nelan/internal/tun"
 	"nelan/internal/ui"
-	"nelan/internal/updater"
 )
 
 func main() {
@@ -165,21 +164,7 @@ func runMain() bool {
 		}
 	}
 
-	appVersion := strings.TrimSpace(mygo.App.Version())
-	if appVersion == "" {
-		appVersion = updater.DefaultVersion
-	}
-	updateMgr := updater.NewManager(updater.Options{
-		CurrentVersion: appVersion,
-		OnRelaunch: func() {
-			quitting.Store(true)
-			mygo.App.Relaunch()
-		},
-		Logger: func(level, msg string) {
-			service.Log(app.LogLevel(level), msg)
-		},
-	})
-	options.Updater = updateMgr
+	options.Version = mygo.App.Version()
 
 	var win *mygo.Window
 	var tray *mygo.Tray
@@ -384,17 +369,7 @@ func runMain() bool {
 			})
 		})
 
-		if rolledBack := strings.TrimPrefix(strings.TrimSpace(mygo.Updater.RolledBack()), "v"); rolledBack != "" {
-			msg := fmt.Sprintf("更新 v%s 首次启动异常，已自动回退到当前版本。", rolledBack)
-			logger.Print(msg)
-			service.Log(app.LogWarn, msg)
-			sendNotification("nelan-update-rollback", "nelan 更新已回退", msg, showMainWindow)
-		}
-
 		service.StartAutoLogin()
-		if os.Getenv("NELAN_DISABLE_AUTO_UPDATE") != "1" {
-			go updateMgr.CheckSilent(trayCtx)
-		}
 	})
 
 	if err := mygo.App.Run(); err != nil {

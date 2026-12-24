@@ -25,7 +25,6 @@ import (
 	"nelan/internal/store"
 	"nelan/internal/tun"
 	"nelan/internal/ui/kit"
-	"nelan/internal/updater"
 )
 
 // assertCleanUI asserts the reactive graph is clean per the MyGo testing
@@ -872,7 +871,7 @@ func TestOverrideRouteTestCardNoVerticalJump(t *testing.T) {
 	assertCleanUI(t, tt)
 }
 
-func TestSettingsPageRowLayoutAndUpdateSpinner(t *testing.T) {
+func TestSettingsPageRowLayout(t *testing.T) {
 	svc, err := app.Open(filepath.Join(t.TempDir(), "config.json"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -882,7 +881,6 @@ func TestSettingsPageRowLayoutAndUpdateSpinner(t *testing.T) {
 	w := newTestWorkspace(svc.State())
 	w.service = svc
 	w.ctx = context.Background()
-	w.updateState = ui.NewSignal(updater.State{CurrentVersion: "0.2.2"})
 	w.socksAddr = ui.NewSignal(network.DefaultSOCKSAddress)
 	w.socksEnabled = ui.NewSignal(true)
 	w.socksErr = ui.NewSignal("")
@@ -963,47 +961,9 @@ func TestSettingsPageRowLayoutAndUpdateSpinner(t *testing.T) {
 	}
 	tt.Advance(240 * time.Millisecond)
 
-	// Scroll down to About card and verify loading spinner during active update phases.
+	// Scroll down to the About card.
 	tt.Scroll(ui.Point{X: 480, Y: 400}, 0, 500)
 	tt.Advance(400 * time.Millisecond)
-
-	if tt.FrameRequested() {
-		t.Fatal("did not expect animation frames when updater is idle")
-	}
-
-	for _, phase := range []struct {
-		state updater.State
-		text  string
-	}{
-		{updater.State{CurrentVersion: "0.2.2", Status: updater.StatusChecking}, "检查中…"},
-		{updater.State{CurrentVersion: "0.2.2", Status: updater.StatusDownloading, Progress: 0.42}, "下载中 42%"},
-		{updater.State{CurrentVersion: "0.2.2", Status: updater.StatusInstalling}, "正在重启…"},
-	} {
-		w.updateState.Set(phase.state)
-		tt.Frame()
-		if !tt.HasText(phase.text) {
-			t.Fatalf("expected %q in phase %+v, texts=%v", phase.text, phase.state, tt.Texts())
-		}
-		if !tt.FrameRequested() {
-			t.Fatalf("expected leading Spinner to request animation frames during %q phase", phase.text)
-		}
-		btn, ok := tt.AccessByRole(ui.RoleButton, phase.text)
-		if !ok || !btn.Disabled {
-			t.Fatalf("expected disabled button %q during loading phase: ok=%v btn=%+v", phase.text, ok, btn)
-		}
-		px0 := cropRGBA(tt, ui.Rect{X: btn.Bounds.X + 4, Y: btn.Bounds.Y + 4, W: 22, H: btn.Bounds.H - 8})
-		tt.Advance(48 * time.Millisecond)
-		px1 := cropRGBA(tt, ui.Rect{X: btn.Bounds.X + 4, Y: btn.Bounds.Y + 4, W: 22, H: btn.Bounds.H - 8})
-		if bytes.Equal(px0, px1) {
-			t.Fatalf("expected leading Spinner inside %q to animate across frames", phase.text)
-		}
-	}
-
-	w.updateState.Set(updater.State{CurrentVersion: "0.2.2", Status: updater.StatusIdle})
-	tt.Frame()
-	if tt.FrameRequested() {
-		t.Fatal("did not expect animation frames after returning to idle")
-	}
 
 	// Verify collapsible open-source thanks animates smoothly on expand & collapse.
 	if err := tt.Click("致谢开源项目"); err != nil {
