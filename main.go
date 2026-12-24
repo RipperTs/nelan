@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,6 +34,10 @@ func main() {
 		}
 		return
 	}
+	// Gateway connections are bound to the physical interface, which cannot
+	// reach a proxy that HTTPS_PROXY and the like name, such as one on
+	// loopback, and they must not leave through another proxy anyway.
+	http.DefaultTransport.(*http.Transport).Proxy = nil
 	if runMain() {
 		platform.ExitClean(0)
 	}
