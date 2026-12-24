@@ -34,7 +34,9 @@ func (routingTable) Lookup(ctx context.Context, prefix netip.Prefix) ([]Route, e
 	var found []Route
 	for _, message := range messages {
 		row, ok := message.(*route.RouteMessage)
-		if !ok || row.Flags&unix.RTF_LLINFO != 0 || darwinRoutePrefix(row) != prefix {
+		// Cloned routes are caches of another route that expire by themselves,
+		// and adding a route replaces them.
+		if !ok || row.Flags&(unix.RTF_LLINFO|unix.RTF_WASCLONED) != 0 || darwinRoutePrefix(row) != prefix {
 			continue
 		}
 		iface, err := net.InterfaceByIndex(row.Index)
